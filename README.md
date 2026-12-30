@@ -23,3 +23,6 @@ Windows x64 portable WinForms application. Download the artifact from a successf
 
 ## Desktop 0.5 preview
 Live CPU/RAM chart (purple/blue), Windows PDH disk activity and busiest GPU engine estimate, collector CPU and working set, local text report. GPU metric is the busiest engine aggregated across processes, not dedicated GPU board utilization; unavailable counters are blank. VRAM, thermal sensors, FPS and automatic repairs remain unimplemented. Windows runtime validation pending. No settings modified.
+
+## Desktop 0.6 preview
+Background timer with serialized sampling and measured intervals; pages input/sec and page reads/sec (disk-backed hard faults, not necessarily pagefile); available physical memory and system commit load; aggregate dedicated/shared GPU memory across adapters in MiB (not per-GPU capacity or VRAM percentage); last periodic top private-memory process snapshot in local report. RAM threshold durations are interval estimates. Process names remain local unless the user shares the report. FPS, temperature, per-adapter capacity and repair remain pending. No system changes.
