@@ -4,11 +4,12 @@ param(
     [ValidatePattern('^\d+\.\d+\.\d+\.0$')][string]$PackageVersion = '1.0.0.0',
     [string]$StoreIdentityName,
     [string]$StorePublisher,
-    [string]$StorePublisherDisplayName
+    [string]$StorePublisherDisplayName,
+    [switch]$BuildTestPackage
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
-$version = '1.0.0-rc.3'
+$version = '1.0.0-rc.4'
 $runtimeVersion = '10.0.16'
 $presentMonName = 'PresentMon-2.6.1-x64.exe'
 $presentMonSha = '809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a'
@@ -30,54 +31,64 @@ $portable = Join-Path $artifacts 'portable'
 $acceptance = Join-Path $artifacts 'acceptance'
 $stage = Join-Path $artifacts 'msix-stage'
 $verified = Join-Path $artifacts 'msix-verified'
-foreach ($folder in @($portable, $acceptance, $stage, $verified)) {
+$inputs = Join-Path $artifacts 'build-inputs'
+foreach ($folder in @($portable, $acceptance, $stage, $verified, $inputs)) {
     if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
 }
-New-Item -ItemType Directory -Force -Path "$portable\tools", "$portable\notices", $acceptance, $stage | Out-Null
+New-Item -ItemType Directory -Force -Path $portable, $inputs | Out-Null
 
-dotnet publish desktop/Necromancer.csproj -c Release -r win-x64 --self-contained true `
-    -p:RuntimeFrameworkVersion=$runtimeVersion -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:ContinuousIntegrationBuild=true -p:TreatWarningsAsErrors=true -p:DebugType=none -o $portable
-if ($LASTEXITCODE -ne 0) { throw 'Desktop publish failed.' }
-
-$presentMon = Join-Path "$portable\tools" $presentMonName
+$presentMon = Join-Path $inputs $presentMonName
 Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/$presentMonName" -OutFile $presentMon
 if ((Get-FileHash -LiteralPath $presentMon -Algorithm SHA256).Hash -ne $presentMonSha) {
     throw 'The PresentMon download did not match the pinned SHA-256.'
 }
-# Console help validates the shipped executable and flags without requesting ETW access.
-$helpInfo = [System.Diagnostics.ProcessStartInfo]::new($presentMon, '--help')
-$helpInfo.UseShellExecute = $false
-$helpInfo.CreateNoWindow = $true
-$helpInfo.RedirectStandardOutput = $true
-$helpInfo.RedirectStandardError = $true
-$help = [System.Diagnostics.Process]::Start($helpInfo)
-try {
-    $outTask = $help.StandardOutput.ReadToEndAsync()
-    $errTask = $help.StandardError.ReadToEndAsync()
-    if (-not $help.WaitForExit(15000)) { $help.Kill(); throw 'PresentMon help timed out.' }
-    $helpText = $outTask.GetAwaiter().GetResult() + $errTask.GetAwaiter().GetResult()
-} finally { $help.Dispose() }
-foreach ($flag in @('--qpc_time','--v2_metrics','--process_id','--timed','--terminate_after_timed','--session_name','--terminate_existing_session')) {
-    if (-not $helpText.Contains($flag)) { throw "PresentMon help did not advertise $flag." }
-}
+
+dotnet restore desktop/Necromancer.csproj -r win-x64 -p:SelfContained=true -p:RuntimeFrameworkVersion=$runtimeVersion
+if ($LASTEXITCODE -ne 0) { throw 'Windows runtime restore failed.' }
 
 $globalPackages = (& dotnet nuget locals global-packages --list).Split(':', 2)[1].Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the downloaded .NET runtime packages.' }
 $core = Join-Path $globalPackages "microsoft.netcore.app.runtime.win-x64\$runtimeVersion"
 $desktop = Join-Path $globalPackages "microsoft.windowsdesktop.app.runtime.win-x64\$runtimeVersion"
-Copy-Item "$core\LICENSE.TXT" "$portable\notices\dotnet-runtime-LICENSE.txt"
-Copy-Item "$core\THIRD-PARTY-NOTICES.TXT" "$portable\notices\dotnet-runtime-THIRD-PARTY-NOTICES.txt"
-Copy-Item "$desktop\LICENSE" "$portable\notices\windowsdesktop-LICENSE.txt"
-Copy-Item 'packaging\notices\*' "$portable\notices"
-Copy-Item 'PRIVACY.md','THIRD_PARTY_NOTICES.md','HARDWARE_ACCEPTANCE.md' $portable
-@("Necromancer $version", "Source revision: $Revision", "Runtime: .NET $runtimeVersion", "PresentMon: $presentMonName", "PresentMon SHA-256: $presentMonSha") |
-    Set-Content -Encoding ASCII "$portable\BUILD.txt"
+$noticeSources = [ordered]@{
+    'PresentMon license' = (Resolve-Path 'packaging\notices\PresentMon-LICENSE.txt').Path
+    'PresentMon third-party notices' = (Resolve-Path 'packaging\notices\PresentMon-THIRD_PARTY.txt').Path
+    '.NET Runtime license' = "$core\LICENSE.TXT"
+    '.NET Runtime third-party notices' = "$core\THIRD-PARTY-NOTICES.TXT"
+    'Windows Desktop Runtime license' = "$desktop\LICENSE"
+}
+$runtimeNotices = Join-Path $inputs 'RuntimeNotices.txt'
+$noticeSources.GetEnumerator() | ForEach-Object {
+    $_.Key
+    '----------------------------------------'
+    [IO.File]::ReadAllText($_.Value)
+    ''
+} | Set-Content -Encoding UTF8 $runtimeNotices
 
-Copy-Item "$portable\*" $stage -Recurse
+dotnet publish desktop/Necromancer.csproj -c Release -r win-x64 --self-contained true --no-restore `
+    -p:RuntimeFrameworkVersion=$runtimeVersion -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+    -p:EnableCompressionInSingleFile=true -p:PresentMonBinary=$presentMon -p:RuntimeNotices=$runtimeNotices `
+    -p:SourceRevisionId=$Revision -p:ContinuousIntegrationBuild=true -p:TreatWarningsAsErrors=true -p:DebugType=none -o $portable
+if ($LASTEXITCODE -ne 0) { throw 'Desktop publish failed.' }
+
+$executable = Join-Path $portable "Necromancer-$version-Windows-x64.exe"
+Move-Item -LiteralPath "$portable\Necromancer.exe" -Destination $executable
+$executableSha = (Get-FileHash -LiteralPath $executable).Hash
+Write-Host "Necromancer $version source revision $Revision"
+Write-Host "Standalone SHA-256: $executableSha"
+
+if (-not ($store -or $BuildTestPackage)) { return }
+New-Item -ItemType Directory -Force -Path $acceptance, "$stage\tools", "$stage\notices", "$stage\Assets" | Out-Null
+Copy-Item -LiteralPath $executable -Destination "$stage\Necromancer.exe"
+Copy-Item -LiteralPath $presentMon -Destination "$stage\tools"
+foreach ($path in $noticeSources.Values) {
+    # Give the runtime packs distinct notice filenames in the package.
+    $name = if ($path -eq "$desktop\LICENSE") { 'windowsdesktop-LICENSE.txt' } else { Split-Path $path -Leaf }
+    Copy-Item -LiteralPath $path -Destination (Join-Path "$stage\notices" $name)
+}
+Copy-Item 'PRIVACY.md','THIRD_PARTY_NOTICES.md' $stage
+
 Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-New-Item -ItemType Directory "$stage\Assets" | Out-Null
 $white = [System.Drawing.Brushes]::White
 $accent = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(203, 181, 255))
 foreach ($asset in @{ StoreLogo = 50; Square44x44Logo = 44; Square150x150Logo = 150 }.GetEnumerator()) {
@@ -133,7 +144,6 @@ if (-not $store) {
         if ($LASTEXITCODE -ne 0) { throw 'Signing the acceptance package failed.' }
         Export-Certificate -Cert $certificate -FilePath "$acceptance\Necromancer-$version-Acceptance.cer" | Out-Null
         Write-Host "Acceptance certificate thumbprint: $($certificate.Thumbprint)"
-        Copy-Item 'HARDWARE_ACCEPTANCE.md' $acceptance
     } finally {
         Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($certificate.Thumbprint)" -DeleteKey
     }
@@ -143,11 +153,9 @@ if ($LASTEXITCODE -ne 0) { throw 'MakeAppx unpack failed.' }
 if ((Get-FileHash -LiteralPath "$verified\tools\$presentMonName").Hash -ne $presentMonSha) {
     throw 'PresentMon in the unpacked MSIX differs from the verified release asset.'
 }
-if ((Get-FileHash -LiteralPath "$verified\Necromancer.exe").Hash -ne (Get-FileHash -LiteralPath "$portable\Necromancer.exe").Hash) {
+if ((Get-FileHash -LiteralPath "$verified\Necromancer.exe").Hash -ne $executableSha) {
     throw 'MSIX executable differs from the portable build.'
 }
-$zip = Join-Path $acceptance "Necromancer-$version-Portable-x64.zip"
-[System.IO.Compression.ZipFile]::CreateFromDirectory($portable, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 Get-ChildItem -File $acceptance | Sort-Object Name | ForEach-Object {
     "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.Name
 } | Set-Content -Encoding ASCII "$acceptance\SHA256SUMS.txt"

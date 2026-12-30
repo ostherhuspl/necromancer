@@ -11,11 +11,20 @@ internal static class Program
         using var form = new MonitorForm();
         if (args is ["--smoke-test"])
         {
-            form.Shown += (_, _) => form.BeginInvoke(new Action(() =>
+            form.Shown += async (_, _) =>
             {
-                if (!form.CheckPickerStartup()) Environment.ExitCode = 1;
-                form.Close();
-            }));
+                try
+                {
+                    if (!form.CheckPickerStartup() || !form.HasLicenseNotices() || !await PresentMon.ProbeAsync())
+                        Environment.ExitCode = 1;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine(ex);
+                    Environment.ExitCode = 2;
+                }
+                finally { form.Close(); }
+            };
         }
         Application.Run(form);
     }
@@ -44,6 +53,9 @@ internal sealed class MonitorForm : Form
     private readonly Button start = ActionButton("&Start capture", primary: true);
     private readonly Button stop = ActionButton("S&top capture");
     private readonly Button openReport = ActionButton("&Open capture folder");
+    private readonly Button saveLocation = ActionButton("Sa&ve location");
+    private string captureRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Necromancer", "Captures");
     private readonly Button refresh = ActionButton("&Refresh windows");
     private readonly Label metric = LabelText("Start a capture to see live hardware readings.", 15);
     private readonly Label status = LabelText("Captures are saved locally.", 10);
@@ -108,6 +120,7 @@ internal sealed class MonitorForm : Form
         tabs.TabPages.Add(Tab("Privacy", PrivacyPageWithAnalyzer()));
         root.Controls.Add(tabs);
         Controls.Add(root);
+        AcceptButton = start;
 
         modes.SelectedIndexChanged += (_, _) => SetBusy(active is not null);
         games.SelectedIndexChanged += (_, _) => SetBusy(active is not null);
@@ -119,6 +132,7 @@ internal sealed class MonitorForm : Form
         stop.Click += (_, _) => { stop.Enabled = false; active?.Cancel(); status.Text = "Finishing the local capture..."; };
         refresh.Click += (_, _) => RefreshGames();
         openReport.Click += (_, _) => { if (last is not null) ShellOpen(last.Directory, status); };
+        saveLocation.Click += (_, _) => ChooseCaptureLocation();
         FormClosing += (_, e) =>
         {
             if (active is null) return;
@@ -131,7 +145,7 @@ internal sealed class MonitorForm : Form
 
     internal bool CheckPickerStartup()
     {
-        if (!start.Enabled) return false;
+        if (!start.Enabled || AcceptButton != start) return false;
         modes.SelectedIndex = (int)CaptureMode.Combined;
         if (start.Enabled || background.Checked || SelectedWindow is not null || !pickWindow.Enabled) return false;
         pickWindow.PerformClick();
@@ -152,7 +166,7 @@ internal sealed class MonitorForm : Form
             LabelText("Benchmark label", 10), scenario));
         layout.Controls.Add(Flow(LabelText("Game window", 10), games, pickWindow, refresh));
         layout.Controls.Add(targetHelp);
-        layout.Controls.Add(Flow(start, stop, openReport, background));
+        layout.Controls.Add(Flow(start, stop, openReport, saveLocation, background));
         layout.Controls.Add(metric);
         layout.Controls.Add(graph);
         layout.Controls.Add(detail);
@@ -202,7 +216,8 @@ internal sealed class MonitorForm : Form
 
             Captures can include game and process names, hardware models and adapter identifiers, timestamps,
             workload labels, performance counters and frame durations. Reports and CSV files stay in the folder
-            you choose. Review them before sharing and delete the folder to remove its captures.
+            you choose, or in your local app data when you use the default. Review them before sharing
+            and delete the capture folder to remove its files.
 
             Recovery records contain the original and requested setting, the consent time and, for a priority
             change, the process ID and start time. Restore an active repair before deleting its recovery record.
@@ -211,10 +226,11 @@ internal sealed class MonitorForm : Form
 
             Window titles are used only to help select a running process and are never saved in a capture.
 
-            Frame captures launch the bundled PresentMon console and use Windows ETW. The app does not request
-            elevation or change ETW permissions. A separate browser action opens the existing web analyzer.
+            Frame captures launch the bundled PresentMon console and use Windows ETW. The standalone
+            build extracts a temporary copy when needed and normally removes it when capture ends. The app
+            does not request elevation or change ETW permissions. A separate browser action opens the existing web analyzer.
 
-            See PRIVACY.md and THIRD_PARTY_NOTICES.md in the distribution.
+            Use View third-party licenses to read the bundled license notices.
             """);
     }
 
@@ -228,15 +244,11 @@ internal sealed class MonitorForm : Form
             return;
         }
 
-        using var folder = new FolderBrowserDialog { Description = "Choose a folder for local captures",
-            UseDescriptionForTitle = true };
-        if (folder.ShowDialog(this) != DialogResult.OK) return;
-
         string? destination = null;
         try
         {
             string suffix = Guid.NewGuid().ToString("N")[..12];
-            destination = Directory.CreateDirectory(Path.Combine(folder.SelectedPath,
+            destination = Directory.CreateDirectory(Path.Combine(captureRoot,
                 $"Necromancer-{DateTime.Now:yyyyMMdd-HHmmss}-{suffix}")).FullName;
             history.Clear();
             adapters.Items.Clear();
@@ -311,7 +323,7 @@ internal sealed class MonitorForm : Form
     {
         bool picking = pickSeconds > 0;
         bool needsGame = (CaptureMode)modes.SelectedIndex != CaptureMode.Hardware;
-        modes.Enabled = scenario.Enabled = seconds.Enabled = !busy && !picking;
+        modes.Enabled = scenario.Enabled = seconds.Enabled = saveLocation.Enabled = !busy && !picking;
         start.Enabled = !busy && !picking && (!needsGame || SelectedWindow is not null);
         games.Enabled = refresh.Enabled = background.Enabled = !busy && needsGame && !picking;
         pickWindow.Enabled = !busy && needsGame;
@@ -546,12 +558,44 @@ internal sealed class MonitorForm : Form
         return button;
     }
 
+    private void ChooseCaptureLocation()
+    {
+        using var folder = new FolderBrowserDialog { Description = "Choose where to save future captures",
+            UseDescriptionForTitle = true };
+        if (Directory.Exists(captureRoot)) folder.SelectedPath = captureRoot;
+        if (folder.ShowDialog(this) != DialogResult.OK) return;
+        captureRoot = folder.SelectedPath;
+        status.Text = $"Future captures will be saved in {captureRoot}.";
+    }
+
+    internal bool HasLicenseNotices()
+    {
+        using var notices = ReadLicenseNotices();
+        return notices is { Length: > 0 };
+    }
+
+    private static Stream? ReadLicenseNotices() =>
+        typeof(MonitorForm).Assembly.GetManifestResourceStream("Necromancer.RuntimeNotices");
+
+    private void ShowLicenseNotices()
+    {
+        using var notices = ReadLicenseNotices();
+        using var dialog = new Form { Text = "Third-party licenses", StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(800, 570), MinimumSize = new Size(500, 300), BackColor = Canvas };
+        using var reader = notices is null ? null : new StreamReader(notices);
+        var text = Readout(reader?.ReadToEnd() ?? "License notices are available in the repository's packaging directory.");
+        text.Dock = DockStyle.Fill;
+        dialog.Controls.Add(text);
+        dialog.ShowDialog(this);
+    }
+
     private Control PrivacyPageWithAnalyzer()
     {
         var layout = Grid(2);
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.Controls.Add(Flow(Command("Open web analyzer", () => ShellOpen("https://ostherhuspl.github.io/necromancer/", status))));
+        layout.Controls.Add(Flow(Command("View third-party licenses", ShowLicenseNotices),
+            Command("Open web analyzer", () => ShellOpen("https://ostherhuspl.github.io/necromancer/", status))));
         layout.Controls.Add(PrivacyPage());
         return layout;
     }

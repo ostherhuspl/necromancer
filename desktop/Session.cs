@@ -21,7 +21,7 @@ internal sealed record CaptureReport(string Version, Guid RunId, DateTimeOffset 
 [SupportedOSPlatform("windows")]
 internal static class Session
 {
-    public const string Version = "1.0.0-rc.3";
+    public const string Version = "1.0.0-rc.4";
     public static readonly JsonSerializerOptions Json = new()
     {
         WriteIndented = true,
@@ -144,7 +144,7 @@ internal static class Session
         CancellationToken token)
     {
         try { return await PresentMon.CaptureAsync(game, seconds, path, token); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
             InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
         {
             return Frames.Empty("PresentMon could not complete its capture. " + ex.Message);

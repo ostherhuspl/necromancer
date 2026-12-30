@@ -7,6 +7,6 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../desktop/Counters.cs;../desktop/Diagnostics.cs;../desktop/Frames.cs;../desktop/GameTargets.cs;../desktop/Repairs.cs;../desktop/Session.cs;../desktop/WindowsGpu.cs;../desktop/WindowsTelemetry.cs" LinkBase="Desktop" />
+    <Compile Include="../desktop/Counters.cs;../desktop/Diagnostics.cs;../desktop/Frames.cs;../desktop/PresentMonExecutable.cs;../desktop/GameTargets.cs;../desktop/Repairs.cs;../desktop/Session.cs;../desktop/WindowsGpu.cs;../desktop/WindowsTelemetry.cs" LinkBase="Desktop" />
   </ItemGroup>
 </Project>

@@ -105,24 +105,15 @@ internal static class PresentMon
     public const string ExecutableName = "PresentMon-2.6.1-x64.exe";
     public const string Sha256 = "809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a";
 
-    public static string PathToExe => Path.Combine(AppContext.BaseDirectory, "tools", ExecutableName);
-
     public static async Task<FrameCapture> CaptureAsync(GameProcess game, int seconds, string rawPath, CancellationToken token)
     {
-        if (!File.Exists(PathToExe))
-            return Frames.Empty("The bundled PresentMon console executable is missing. Hardware capture remains available.");
-        using (var file = File.OpenRead(PathToExe))
-        {
-            var digest = await System.Security.Cryptography.SHA256.HashDataAsync(file, token);
-            if (!Convert.ToHexString(digest).Equals(Sha256, StringComparison.OrdinalIgnoreCase))
-                return Frames.Empty("PresentMon failed the release integrity check and was not started.");
-        }
+        using var executable = await PresentMonExecutable.OpenAsync(token);
         using var target = game.OpenMatchingProcess();
         token.ThrowIfCancellationRequested();
         string session = $"Necromancer-{Guid.NewGuid():N}";
         using var process = new Process
         {
-            StartInfo = Prepare("--session_name", session, "--process_id", game.Pid.ToString(CultureInfo.InvariantCulture),
+            StartInfo = executable.Prepare("--session_name", session, "--process_id", game.Pid.ToString(CultureInfo.InvariantCulture),
                 "--v2_metrics", "--qpc_time", "--output_file", rawPath, "--timed",
                 seconds.ToString(CultureInfo.InvariantCulture), "--terminate_after_timed",
                 "--terminate_on_proc_exit", "--no_console_stats", "--no_track_input")
@@ -134,7 +125,7 @@ internal static class PresentMon
         try { await process.WaitForExitAsync(timeout.Token); }
         catch (OperationCanceledException)
         {
-            await EndSessionAsync(session, process);
+            await EndSessionAsync(executable, session, process);
             if (token.IsCancellationRequested) throw;
             return Frames.Empty("PresentMon did not finish within the allotted time.");
         }
@@ -147,12 +138,12 @@ internal static class PresentMon
         return Frames.Read(rawPath, game.Pid, start, end, Stopwatch.Frequency);
     }
 
-    private static async Task EndSessionAsync(string session, Process process)
+    private static async Task EndSessionAsync(PresentMonExecutable executable, string session, Process process)
     {
         try
         {
             if (process.HasExited) return;
-            using var stop = Process.Start(Prepare("--session_name", session, "--terminate_existing_session"));
+            using var stop = Process.Start(executable.Prepare("--session_name", session, "--terminate_existing_session"));
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
             if (stop is not null) await stop.WaitForExitAsync(timeout.Token);
             await process.WaitForExitAsync(timeout.Token);
@@ -164,12 +155,33 @@ internal static class PresentMon
         }
     }
 
-    private static ProcessStartInfo Prepare(params string[] args)
+    internal static async Task<bool> ProbeAsync()
     {
-        var info = new ProcessStartInfo(PathToExe) { UseShellExecute = false, CreateNoWindow = true,
-            WorkingDirectory = Path.GetDirectoryName(PathToExe)! };
-        foreach (string arg in args) info.ArgumentList.Add(arg);
-        return info;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var executable = await PresentMonExecutable.OpenAsync(timeout.Token);
+        var info = executable.Prepare("--help");
+        info.RedirectStandardOutput = true;
+        info.RedirectStandardError = true;
+        using var process = Process.Start(info) ?? throw new InvalidOperationException("PresentMon did not start.");
+        try
+        {
+            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var errors = process.StandardError.ReadToEndAsync(timeout.Token);
+            await process.WaitForExitAsync(timeout.Token);
+            string help = (await output) + (await errors);
+            return new[] { "--qpc_time", "--v2_metrics", "--process_id", "--timed",
+                "--terminate_after_timed", "--session_name", "--terminate_existing_session" }
+                .All(flag => help.Contains(flag, StringComparison.Ordinal));
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited)
+            {
+                process.Kill();
+                await process.WaitForExitAsync();
+            }
+            throw;
+        }
     }
 }
 

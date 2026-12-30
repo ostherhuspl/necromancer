@@ -7,7 +7,7 @@
 - [x] Local evidence reports, matched benchmarks, confirmation and persistent rollback implemented.
 - [x] Browser analyzer and standalone PowerShell capture retained.
 - [x] Privacy and runtime dependency redistribution notices prepared.
-- [x] Portable build, test-signed acceptance MSIX, and deployment checks configured in GitHub Actions.
+- [x] Direct standalone EXE upload and a separate test-signed MSIX deployment check configured in GitHub Actions.
 
 ## Acceptance and commercial release
 

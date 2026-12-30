@@ -17,21 +17,27 @@ jobs:
           global-json-file: global.json
       - name: Run .NET tests including Windows API probes
         run: dotnet run --project tests/Necromancer.Tests.csproj -c Release
-      - name: Build, probe PresentMon and package the acceptance build
+      - name: Build the standalone executable and CI-only MSIX
         shell: powershell
-        run: .\packaging\Build-Windows.ps1 -Revision '${{ github.sha }}'
-      - name: Install and verify the signed MSIX on the Windows runner
-        shell: powershell
-        run: .\packaging\Test-AcceptancePackage.ps1 -Version '1.0.0-rc.3'
-      - name: Smoke-test the portable desktop executable
+        run: .\packaging\Build-Windows.ps1 -Revision '${{ github.sha }}' -BuildTestPackage
+      - name: Run the standalone file with no companion files
         shell: powershell
         run: |
-          $p = Start-Process -FilePath '.\artifacts\portable\Necromancer.exe' -ArgumentList '--smoke-test' -PassThru
-          if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'Desktop smoke test timed out' }
-          if ($p.ExitCode -ne 0) { throw "Desktop smoke test failed: $($p.ExitCode)" }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+          $isolated = Join-Path $env:RUNNER_TEMP "necromancer-standalone-${{ github.run_id }}"
+          New-Item -ItemType Directory -Path $isolated | Out-Null
+          $exe = Join-Path $isolated 'Necromancer-1.0.0-rc.4-Windows-x64.exe'
+          Copy-Item '.\artifacts\portable\Necromancer-1.0.0-rc.4-Windows-x64.exe' $exe
+          $errorLog = Join-Path $env:RUNNER_TEMP 'necromancer-smoke-errors.txt'
+          $p = Start-Process -FilePath $exe -WorkingDirectory $env:RUNNER_TEMP -ArgumentList '--smoke-test' -PassThru -RedirectStandardError $errorLog
+          if (-not $p.WaitForExit(45000)) { $p.Kill(); throw 'Desktop smoke test timed out' }
+          if ($p.ExitCode -ne 0) { Get-Content $errorLog; throw "Desktop or bundled PresentMon smoke test failed: $($p.ExitCode)" }
+          Write-Host 'Standalone startup, Enter action, game picker, license resources, and embedded PresentMon probe passed.'
+      - name: Install and verify the separate MSIX in Windows CI
+        shell: powershell
+        run: .\packaging\Test-AcceptancePackage.ps1 -Version '1.0.0-rc.4'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Necromancer-1.0.0-rc.3-win-x64
-          path: artifacts/acceptance/
+          path: artifacts/portable/Necromancer-1.0.0-rc.4-Windows-x64.exe
+          archive: false
           if-no-files-found: error
           retention-days: 30
