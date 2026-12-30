@@ -1,5 +1,5 @@
 # NECROMANCER
-Local-first gaming telemetry diagnostics. Version 0.4.0 MVP.
+Local-first gaming telemetry diagnostics. Version 0.5.0 MVP.
 
 ## Run
 Open `index.html` in a modern browser, or serve this directory using `python -m http.server 8000`. For GitHub Pages, publish the repository root from Settings > Pages. No dependencies or network requests. Start with the synthetic demo.
@@ -20,3 +20,6 @@ Timestamp alignment across sources, baseline comparison, hardware-specific thres
 No telemetry is transmitted by the application. Exported reports can contain source filenames and process names. Review before sharing.
 ## Desktop preview
 Windows x64 portable WinForms application. Download the artifact from a successful Desktop build in Actions (GitHub sign-in required), extract the ZIP and open Necromancer.exe. No PowerShell or .NET installation required. Unsigned preview may trigger SmartScreen; verify the source and build before running. Native Windows API CPU and physical memory sampling, monotonic timing, live display, CSV export and optional browser analysis. No FPS, GPU sensors, temperatures or disk counters yet in this preview; use the existing collector or external CSVs for those metrics. No automatic upload. Runtime testing on Windows is pending.
+
+## Desktop 0.5 preview
+Live CPU/RAM chart (purple/blue), Windows PDH disk activity and busiest GPU engine estimate, collector CPU and working set, local text report. GPU metric is the busiest engine aggregated across processes, not dedicated GPU board utilization; unavailable counters are blank. VRAM, thermal sensors, FPS and automatic repairs remain unimplemented. Windows runtime validation pending. No settings modified.
