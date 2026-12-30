@@ -10,7 +10,7 @@ internal sealed record SessionResult(string Directory, BenchmarkRun Benchmark, s
 internal sealed record SessionProgress(HardwareSample? Hardware, int Samples, double Seconds);
 internal sealed record GpuSummary(GpuInfo Info, int MemorySamples, double? PeakDedicatedMiB, int EngineSamples,
     double? PeakEngine, int TemperatureSamples, double? PeakTemperatureC);
-internal sealed record CaptureReport(string Version, DateTimeOffset StartedUtc, long OriginQpc, long Frequency,
+internal sealed record CaptureReport(string Version, Guid RunId, DateTimeOffset StartedUtc, long OriginQpc, long Frequency,
     CaptureRequest Request, string PowerLineAtFinish, bool Partial, int SampleCount, double? CpuPeak,
     double? RamPeak, double? DiskPeak, double? GpuEnginePeak, double? CollectorCpuPeak, double? CollectorRamPeak,
     double? PagesPeak, int HighRamWithReads, double? RamAtLeast90Seconds, double? RamAtLeast95Seconds,
@@ -33,6 +33,7 @@ internal static class Session
     {
         var origin = Stopwatch.GetTimestamp();
         var utc = DateTimeOffset.UtcNow;
+        var runId = Guid.NewGuid();
         long frequency = Stopwatch.Frequency;
         var samples = new List<HardwareSample>();
         var reportFrame = Frames.Empty("Frame capture was disabled for this session.");
@@ -118,7 +119,7 @@ internal static class Session
                 g.Max(v => v.Load?.DedicatedMiB), g.Count(v => v.Load?.EnginePercent is not null),
                 g.Max(v => v.Load?.EnginePercent), g.Count(v => v.TemperatureC is not null),
                 g.Max(v => v.TemperatureC))).ToArray();
-        var report = new CaptureReport(Version, utc, origin, frequency, request, endPowerLine, partial,
+        var report = new CaptureReport(Version, runId, utc, origin, frequency, request, endPowerLine, partial,
             samples.Count, samples.Max(s => s.Cpu), samples.Max(s => s.Ram), samples.Max(s => s.Counters.Disk),
             samples.Max(s => s.Counters.BusiestEngine), samples.Max(s => s.CollectorCpu),
             samples.Max(s => (double?)s.CollectorMiB), samples.Max(s => s.Counters.Pages),
@@ -129,7 +130,7 @@ internal static class Session
         File.WriteAllText(Path.Combine(directory, "report.json"), JsonSerializer.Serialize(report, Json));
         File.WriteAllText(Path.Combine(directory, "report.txt"), text);
         return new(directory, new(request.Game?.Name ?? "", request.Scenario, request.Seconds, endPowerLine,
-            request.Mode, frameStats, !partial), text, partial);
+            request.Mode, frameStats, !partial, runId), text, partial);
 
         double? ThresholdDuration(double threshold)
         {

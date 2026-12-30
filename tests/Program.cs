@@ -132,10 +132,11 @@ static void Evidence()
 static void Benchmark()
 {
     var stats = new FrameStats(130, 60, 33, 16, 25, 30, 58, 58d / 60);
-    var baseline = new BenchmarkRun("Game", "same route", 60, "AC", CaptureMode.Combined, stats, true);
-    var followup = baseline with { Mode = CaptureMode.FramesOnly, Stats = stats with { DisplayFps = 66, P99Ms = 28 } };
+    var baseline = new BenchmarkRun("Game", "same route", 60, "AC", CaptureMode.Combined, stats, true, Guid.NewGuid());
+    var followup = baseline with { RunId = Guid.NewGuid(), Mode = CaptureMode.FramesOnly, Stats = stats with { DisplayFps = 66, P99Ms = 28 } };
     var match = Diagnostics.Compare(baseline, followup);
     Check(match.Comparable && Math.Abs(match.FpsPercent!.Value - 10) < 1e-9 && match.P99Milliseconds == -2);
+    Check(!Diagnostics.Compare(baseline, baseline).Comparable);
     Check(!Diagnostics.Compare(baseline, followup with { Seconds = 90 }).Comparable);
     Check(!Diagnostics.Compare(baseline, followup with { Scenario = "another route" }).Comparable);
     Check(!Diagnostics.Compare(baseline, followup with { PowerLine = "Changed" }).Comparable);

@@ -206,8 +206,9 @@ internal sealed class MonitorForm : Form
         string? destination = null;
         try
         {
+            string suffix = Guid.NewGuid().ToString("N")[..12];
             destination = Directory.CreateDirectory(Path.Combine(folder.SelectedPath,
-                $"Necromancer-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}"[..40])).FullName;
+                $"Necromancer-{DateTime.Now:yyyyMMdd-HHmmss}-{suffix}")).FullName;
             history.Clear();
             adapters.Items.Clear();
             graph.Invalidate();
@@ -291,14 +292,15 @@ internal sealed class MonitorForm : Form
     {
         var list = new List<GameProcess>();
         using var self = Process.GetCurrentProcess();
-        int? prior = (games.SelectedItem as GameProcess)?.Pid;
+        var prior = games.SelectedItem as GameProcess;
+        int sessionId = self.SessionId;
         foreach (var p in Process.GetProcesses())
         {
             using (p)
             {
                 try
                 {
-                    if (p.Id > 4 && p.Id != Environment.ProcessId && p.SessionId == self.SessionId)
+                    if (p.Id > 4 && p.Id != Environment.ProcessId && p.SessionId == sessionId)
                         list.Add(new(p.Id, p.ProcessName, p.StartTime.ToUniversalTime().Ticks));
                 }
                 catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
@@ -306,7 +308,7 @@ internal sealed class MonitorForm : Form
         }
         games.Items.Clear();
         games.Items.AddRange(list.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ThenBy(p => p.Pid).Cast<object>().ToArray());
-        if (prior.HasValue) games.SelectedItem = list.Find(p => p.Pid == prior);
+        if (prior is not null) games.SelectedItem = list.Find(p => p == prior);
     }
 
     private void DrawGraph(Graphics graphics)
@@ -352,7 +354,7 @@ internal sealed class MonitorForm : Form
                 run = JsonSerializer.Deserialize<BenchmarkRun>(File.ReadAllText(dialog.FileName), Session.Json);
             }
             if (run is null) throw new InvalidOperationException("Capture or load a benchmark run first.");
-            if (!Enum.IsDefined(run.Mode) || run.Seconds is < 15 or > 300 || run.Process is null || run.Scenario is null ||
+            if (run.RunId == Guid.Empty || !Enum.IsDefined(run.Mode) || run.Seconds is < 15 or > 300 || run.Process is null || run.Scenario is null ||
                 run.Stats is { } stats && (stats.DisplayFps <= 0 || stats.OnePercentLow <= 0 || stats.P99Ms <= 0 ||
                     stats.SpanSeconds <= 0 || stats.Coverage is < 0 or > 1))
                 throw new InvalidDataException("The selected benchmark file is invalid.");

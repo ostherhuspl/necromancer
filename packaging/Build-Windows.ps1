@@ -46,7 +46,18 @@ if ((Get-FileHash -LiteralPath $presentMon -Algorithm SHA256).Hash -ne $presentM
     throw 'The PresentMon download did not match the pinned SHA-256.'
 }
 # Console help validates the shipped executable and flags without requesting ETW access.
-$helpText = & $presentMon --help | Out-String
+$helpInfo = [System.Diagnostics.ProcessStartInfo]::new($presentMon, '--help')
+$helpInfo.UseShellExecute = $false
+$helpInfo.CreateNoWindow = $true
+$helpInfo.RedirectStandardOutput = $true
+$helpInfo.RedirectStandardError = $true
+$help = [System.Diagnostics.Process]::Start($helpInfo)
+try {
+    $outTask = $help.StandardOutput.ReadToEndAsync()
+    $errTask = $help.StandardError.ReadToEndAsync()
+    if (-not $help.WaitForExit(15000)) { $help.Kill(); throw 'PresentMon help timed out.' }
+    $helpText = $outTask.GetAwaiter().GetResult() + $errTask.GetAwaiter().GetResult()
+} finally { $help.Dispose() }
 foreach ($flag in @('--qpc_time','--v2_metrics','--process_id','--timed','--terminate_after_timed','--session_name','--terminate_existing_session')) {
     if (-not $helpText.Contains($flag)) { throw "PresentMon help did not advertise $flag." }
 }

@@ -118,6 +118,7 @@ internal static class PresentMon
                 return Frames.Empty("PresentMon failed the release integrity check and was not started.");
         }
         using var target = game.OpenMatchingProcess();
+        token.ThrowIfCancellationRequested();
         string session = $"Necromancer-{Guid.NewGuid():N}";
         using var process = new Process
         {

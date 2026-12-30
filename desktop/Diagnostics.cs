@@ -1,10 +1,8 @@
-using System.Diagnostics;
-
 internal enum CaptureMode { Hardware, Combined, FramesOnly }
 internal sealed record Finding(string Title, string Evidence, string Interpretation);
 internal sealed record FrameLink(DisplayFrame Frame, HardwareSample? Sample);
 internal sealed record BenchmarkRun(string Process, string Scenario, int Seconds, string PowerLine,
-    CaptureMode Mode, FrameStats? Stats, bool Completed);
+    CaptureMode Mode, FrameStats? Stats, bool Completed, Guid RunId);
 internal sealed record BenchmarkResult(string Description, double? FpsPercent = null,
     double? OnePercentLowPercent = null, double? P99Milliseconds = null)
 {
@@ -39,16 +37,20 @@ internal static class Diagnostics
         var findings = new List<Finding>();
         if (samples.Count > 0)
         {
+            int ramSamples = samples.Count(s => s.Ram.HasValue);
             int ram = samples.Count(s => s.Ram >= 90);
             int ramPaging = samples.Count(s => s.Ram >= 90 && s.Counters.Reads > 0);
+            int measuredPaging = samples.Count(s => s.Ram >= 90 && s.Counters.Reads.HasValue);
             findings.Add(new("System memory",
-                $"{ram}/{samples.Count} samples at or above 90% RAM. {ramPaging} also had disk-backed page reads.",
+                ramSamples > 0
+                    ? $"{ram}/{ramSamples} measured samples at or above 90% RAM. Disk-backed page reads in {ramPaging}/{measuredPaging} measured high-RAM samples."
+                    : "Windows did not provide physical memory load during this capture.",
                 ramPaging >= 3 ? "Memory pressure is plausible. Repeat the workload with unnecessary applications closed." :
                     "The capture has insufficient concurrent high-RAM and page-read observations for a memory-pressure finding."));
 
             int cpu = samples.Count(s => s.Cpu >= 95);
             if (cpu > 0)
-                findings.Add(new("High total CPU load", $"{cpu}/{samples.Count} samples at or above 95% total CPU.",
+                findings.Add(new("High total CPU load", $"{cpu}/{samples.Count(s => s.Cpu.HasValue)} measured samples at or above 95% total CPU.",
                     "Total utilization can hide a saturated thread. Check the game and competing processes."));
 
             foreach (var adapter in samples.SelectMany(s => s.Gpus).GroupBy(g => g.Info.Id))
@@ -122,6 +124,7 @@ internal static class Diagnostics
 
     internal static BenchmarkResult Compare(BenchmarkRun before, BenchmarkRun after)
     {
+        if (before.RunId == after.RunId) return new("Choose two separate captures.");
         if (before.Mode == CaptureMode.Hardware || after.Mode == CaptureMode.Hardware ||
             !before.Completed || !after.Completed || before.Stats is not { Count: >= 120, Coverage: >= .8 } a ||
             after.Stats is not { Count: >= 120, Coverage: >= .8 } b)
