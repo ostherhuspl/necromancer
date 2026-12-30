@@ -1,10 +1,10 @@
 # Necromancer
 
-Necromancer is a local Windows gaming performance diagnostic tool. The current desktop build is **1.0.0-rc.1** for hardware acceptance. The commercial target is a one-time **USD 7.99** Microsoft Store purchase, with no subscriptions, ads or account requirement.
+Necromancer is a local Windows gaming performance diagnostic tool. The current desktop build is **1.0.0-rc.2** for hardware acceptance. The commercial target is a one-time **USD 7.99** Microsoft Store purchase, with no subscriptions, ads or account requirement.
 
 ## Windows desktop
 
-Open the successful **Windows release candidate** run in [GitHub Actions](https://github.com/ostherhuspl/necromancer/actions/workflows/desktop.yml) for the candidate commit. Download `Necromancer-1.0.0-rc.1-win-x64`, verify the inner files against `SHA256SUMS.txt`, extract the portable ZIP and run `Necromancer.exe`. The app and bundled PresentMon are included. Keep the executable alongside the `tools` directory. The acceptance builds are unsigned. The acceptance target is Windows 11 24H2 or newer on x64.
+Open the successful **Windows release candidate** run in [GitHub Actions](https://github.com/ostherhuspl/necromancer/actions/workflows/desktop.yml) for the candidate commit. Download `Necromancer-1.0.0-rc.2-win-x64`, verify the inner files against `SHA256SUMS.txt`, extract the portable ZIP and run `Necromancer.exe`. The app and bundled PresentMon are included. Keep the executable alongside the `tools` directory. The portable executable is unsigned. The acceptance MSIX is signed with a build-specific test certificate. See the [MSIX installation steps](HARDWARE_ACCEPTANCE.md#install-the-acceptance-msix) if you are testing installation. The acceptance target is Windows 11 24H2 or newer on x64.
 
 1. Select **Hardware only**, **Frames and hardware** or **Frames only**. For frame capture, select the running game by its process ID. Set a capture duration and optionally add a workload label.
 2. Start the capture and choose a local destination. The app creates a session folder with the hardware and per-adapter tables when enabled, the displayed-frame table when valid frames are available, and text and JSON reports.
@@ -29,7 +29,7 @@ The standalone `collector.ps1` still captures Windows CIM performance counters a
 
 - `node test.js` runs the web analyzer regression suite.
 - `dotnet run --project tests/Necromancer.Tests.csproj -c Release` runs regression tests. On Windows it also reads native counters, runs a capture through report export, and verifies priority rollback on a disposable process.
-- On Windows, run `.\packaging\Build-Windows.ps1` with the pinned SDK from `global.json` and the Windows SDK installed. It creates a self-contained portable ZIP and an unsigned acceptance MSIX. CI runs MakeAppx validation, checks unpacked binary hashes and starts the desktop executable in smoke-test mode.
+- On Windows, run `.\packaging\Build-Windows.ps1` with the pinned SDK from `global.json` and the Windows SDK installed. It creates a self-contained portable ZIP and a test-signed acceptance MSIX with its public certificate. CI checks the unpacked binary hashes, installs the signed package and verifies its registration, and starts the portable executable in smoke-test mode.
 - To build a Store staging MSIX, supply `-StoreIdentityName`, `-StorePublisher` and `-StorePublisherDisplayName` from the exact Partner Center product identity. Set `-PackageVersion` for the intended submission. The script creates the package locally. It does not sign, submit, or publish it.
 
 [Hardware acceptance](HARDWARE_ACCEPTANCE.md) · [Release checklist](RELEASE_CHECKLIST.md) · [Privacy](PRIVACY.md) · [Dependency licenses](THIRD_PARTY_NOTICES.md)

@@ -1,6 +1,6 @@
 # Necromancer hardware acceptance
 
-Use the GitHub Actions artifact named `Necromancer-1.0.0-rc.1-win-x64` from the exact candidate commit. The outer GitHub download contains a portable ZIP, one acceptance MSIX and `SHA256SUMS.txt`. Verify the hashes of both inner packages. Extract the portable ZIP and choose `Necromancer.exe` from the extracted directory. `BUILD.txt` lists the source revision, .NET runtime and PresentMon version. The acceptance binaries are unsigned.
+Use the GitHub Actions artifact named `Necromancer-1.0.0-rc.2-win-x64` from the exact candidate commit. The outer GitHub download contains a portable ZIP, a test-signed acceptance MSIX, its public certificate and `SHA256SUMS.txt`. Verify the files against the hashes. Extract the portable ZIP and choose `Necromancer.exe` from the extracted directory. `BUILD.txt` lists the source revision, .NET runtime and PresentMon version. The portable executable is unsigned and requires no certificate import.
 
 Use a Windows 11 24H2 or newer x64 machine. On a hybrid laptop, test the iGPU and dGPU under idle, load and switchable graphics. Test at least one additional supported driver or vendor configuration if available.
 
@@ -14,6 +14,32 @@ Use a Windows 11 24H2 or newer x64 machine. On a hybrid laptop, test the iGPU an
 | Benchmark | Record matched runs in the same scene with the same label, settings, duration and AC state. Compare before and after a repair and repeat with Frames only vs. Frames and hardware. Check that a mismatch blocks comparison. |
 | Repairs | On a machine with built-in Power saver active, preview and cancel, then apply Balanced and verify the Windows plan. Restart Necromancer and restore the original plan. For priority use a disposable game/test process at Below normal or Idle. Cancel once, then apply and restore. Verify that an unrelated change or exited process blocks automatic restoration. |
 | Desktop | Verify tab order, keyboard use, high contrast, 100% and 150% scaling, report scrolling and window resize. Confirm that saving, loading and exporting work offline. |
-| MSIX | On an approved test machine, install the acceptance package using `Add-AppxPackage -Path "<acceptance.msix>" -AllowUnsigned` in elevated PowerShell, if local policy permits. Launch the package, run a capture and confirm the recovery location and persistence through an app restart. Restore any repair before uninstalling. |
+| MSIX | Install using the instructions below. Launch Necromancer from Start, run a capture and confirm the recovery location and persistence through an app restart. Restore any repair before uninstalling. |
 
 Use the **portable** build first if you want to test without package installation. Collect actual pass/fail observations and machine, driver and build details before clearing release gates.
+
+## Install the acceptance MSIX
+
+Do this only on a machine where you approve adding a test certificate to Windows trust. Use the certificate and MSIX from the same GitHub Actions artifact. In the extracted artifact folder, open **Windows PowerShell as Administrator** and compare these hashes with `SHA256SUMS.txt` and the successful Windows workflow log.
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath .\Necromancer-1.0.0-rc.2-Acceptance.cer, .\Necromancer-1.0.0-rc.2-Acceptance-x64.msix
+```
+
+If they match, import the public certificate into **Local Machine Trusted People** and install the signed package. This adds trust for that certificate to the machine. The certificate is temporary and intended for acceptance testing.
+
+```powershell
+Import-Certificate -FilePath .\Necromancer-1.0.0-rc.2-Acceptance.cer -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople'
+Add-AppxPackage -Path .\Necromancer-1.0.0-rc.2-Acceptance-x64.msix
+```
+
+After testing and restoring any active repairs, uninstall the acceptance app and remove the exact certificate you added. Keep the public certificate file until cleanup is complete.
+
+```powershell
+Get-AppxPackage -Name 'Necromancer.HardwareAcceptance' | Remove-AppxPackage
+$cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+    (Resolve-Path '.\Necromancer-1.0.0-rc.2-Acceptance.cer').Path)
+Remove-Item -LiteralPath "Cert:\LocalMachine\TrustedPeople\$($cert.Thumbprint)"
+```
+
+[Microsoft instructions for testing a self-signed MSIX](https://learn.microsoft.com/en-us/windows/msix/package/sign-msix-package-guide#testing-distribute-to-testers-with-a-self-signed-certificate)

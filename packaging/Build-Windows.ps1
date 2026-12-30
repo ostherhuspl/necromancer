@@ -8,7 +8,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
-$version = '1.0.0-rc.1'
+$version = '1.0.0-rc.2'
 $runtimeVersion = '10.0.16'
 $presentMonName = 'PresentMon-2.6.1-x64.exe'
 $presentMonSha = '809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a'
@@ -99,8 +99,8 @@ foreach ($asset in @{ StoreLogo = 50; Square44x44Logo = 44; Square150x150Logo = 
 $accent.Dispose()
 
 [xml]$manifest = Get-Content 'packaging\AppxManifest.xml'
-$manifest.Package.Identity.Version = $PackageVersion
 if ($store) {
+    $manifest.Package.Identity.Version = $PackageVersion
     $manifest.Package.Identity.Name = $StoreIdentityName
     $manifest.Package.Identity.Publisher = $StorePublisher
     $manifest.Package.Properties.PublisherDisplayName = $StorePublisherDisplayName
@@ -120,6 +120,24 @@ if (-not $makeAppx) { throw 'Windows SDK MakeAppx.exe was not found.' }
 $package = Join-Path $acceptance $packageName
 & $makeAppx pack /d $stage /p $package /o
 if ($LASTEXITCODE -ne 0) { throw 'MakeAppx pack failed.' }
+if (-not $store) {
+    $signTool = Join-Path (Split-Path $makeAppx) 'signtool.exe'
+    if (-not (Test-Path -LiteralPath $signTool)) { throw 'Windows SDK SignTool.exe was not found.' }
+    $certificate = New-SelfSignedCertificate -Type Custom -KeyUsage DigitalSignature `
+        -CertStoreLocation 'Cert:\CurrentUser\My' -Subject $manifest.Package.Identity.Publisher `
+        -FriendlyName "Necromancer $version Acceptance (test only)" -HashAlgorithm SHA256 `
+        -KeyAlgorithm RSA -KeyLength 3072 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(45) `
+        -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+    try {
+        & $signTool sign /fd SHA256 /s My /sha1 $certificate.Thumbprint $package
+        if ($LASTEXITCODE -ne 0) { throw 'Signing the acceptance package failed.' }
+        Export-Certificate -Cert $certificate -FilePath "$acceptance\Necromancer-$version-Acceptance.cer" | Out-Null
+        Write-Host "Acceptance certificate thumbprint: $($certificate.Thumbprint)"
+        Copy-Item 'HARDWARE_ACCEPTANCE.md' $acceptance
+    } finally {
+        Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($certificate.Thumbprint)" -DeleteKey
+    }
+}
 & $makeAppx unpack /p $package /d $verified /o
 if ($LASTEXITCODE -ne 0) { throw 'MakeAppx unpack failed.' }
 if ((Get-FileHash -LiteralPath "$verified\tools\$presentMonName").Hash -ne $presentMonSha) {
