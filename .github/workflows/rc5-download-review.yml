@@ -1,0 +1,50 @@
+name: Verify the blocked RC5 download
+on:
+  push:
+    branches: ['review/rc5-download']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  scan:
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - name: Confirm Defender status and keep sample submission disabled
+        shell: powershell
+        run: |
+          $status = Get-MpComputerStatus
+          $status | Select-Object AMServiceEnabled, AntivirusEnabled, AMRunningMode, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
+          if (-not ($status.AMServiceEnabled -and $status.AntivirusEnabled)) { throw 'Defender Antivirus is unavailable on this runner.' }
+          if ((Get-MpPreference).SubmitSamplesConsent -ne 2) {
+            Set-MpPreference -SubmitSamplesConsent NeverSend
+          }
+          if ((Get-MpPreference).SubmitSamplesConsent -ne 2) { throw 'Local-only scan precondition could not be verified.' }
+      - name: Download the exact reported artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Necromancer-1.0.0-rc.5-Windows-x64.exe
+          run-id: 52772267834
+          path: candidate
+          github-token: ${{ github.token }}
+      - name: Verify the file digest and scan without running it
+        shell: powershell
+        run: |
+          $artifact = (Resolve-Path '.\candidate\Necromancer-1.0.0-rc.5-Windows-x64.exe').Path
+          $expected = '3f0944dbf4962b2fc5e8888b8e0b226138f744a7e54bd82241c10e4bc85f6c36'
+          $digest = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash
+          if ($digest -ne $expected) { throw 'The downloaded artifact does not match the blocked RC5 artifact.' }
+          Write-Host "Verified RC5 SHA-256 $digest"
+          Get-AuthenticodeSignature -FilePath $artifact | Select-Object Status, StatusMessage
+          $platformRoot = Join-Path $env:ProgramData 'Microsoft\Windows Defender\Platform'
+          $scanner = Get-ChildItem -LiteralPath $platformRoot -Directory |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'MpCmdRun.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ } |
+            Select-Object -First 1
+          if (-not $scanner) { $scanner = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe' }
+          & $scanner -Scan -ScanType 3 -File $artifact -DisableRemediation
+          $exitCode = $LASTEXITCODE
+          Write-Host "Defender exit code $exitCode"
+          if ($exitCode -ne 0) { throw 'Defender did not report a clean custom scan. Inspect the scanner output.' }
+          Write-Host 'Defender reported no detections in this custom scan.'
