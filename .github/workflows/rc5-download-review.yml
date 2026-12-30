@@ -20,6 +20,15 @@ jobs:
             Set-MpPreference -SubmitSamplesConsent NeverSend
           }
           if ((Get-MpPreference).SubmitSamplesConsent -ne 2) { throw 'Local-only scan precondition could not be verified.' }
+      - name: Update local Defender definitions
+        shell: powershell
+        run: |
+          Update-MpSignature -UpdateSource MMPC -ErrorAction Stop
+          $status = Get-MpComputerStatus
+          $status | Select-Object AntivirusSignatureVersion, AntivirusSignatureLastUpdated
+          if ((Get-Date) - $status.AntivirusSignatureLastUpdated -gt [TimeSpan]::FromDays(2)) {
+            throw 'Defender definitions remain older than two days.'
+          }
       - name: Download the exact reported artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
