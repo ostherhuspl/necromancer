@@ -26,3 +26,6 @@ Live CPU/RAM chart (purple/blue), Windows PDH disk activity and busiest GPU engi
 
 ## Desktop 0.6 preview
 Background timer with serialized sampling and measured intervals; pages input/sec and page reads/sec (disk-backed hard faults, not necessarily pagefile); available physical memory and system commit load; aggregate dedicated/shared GPU memory across adapters in MiB (not per-GPU capacity or VRAM percentage); last periodic top private-memory process snapshot in local report. RAM threshold durations are interval estimates. Process names remain local unless the user shares the report. FPS, temperature, per-adapter capacity and repair remain pending. No system changes.
+
+## 0.6.1 analyzer correction
+Strict frame header matching; native collector captures must not infer frame timing from unrelated columns. New memory and collector metrics are visible in the web analyzer. Regression tests cover the native schema.
