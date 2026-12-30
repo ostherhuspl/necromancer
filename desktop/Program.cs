@@ -1,39 +1,518 @@
 using System.Diagnostics;
-using System.Globalization;
-using System.Runtime.InteropServices;
-using System.Text;
-using System.Drawing;
-using System.Windows.Forms;
+using System.Drawing.Drawing2D;
+using System.Text.Json;
 
-internal static class Program {
- [STAThread] static void Main(){ApplicationConfiguration.Initialize();Application.Run(new MonitorForm());}
+internal static class Program
+{
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        ApplicationConfiguration.Initialize();
+        using var form = new MonitorForm();
+        if (args is ["--smoke-test"])
+        {
+            form.Shown += (_, _) => form.BeginInvoke(new Action(form.Close));
+        }
+        Application.Run(form);
+    }
 }
-internal sealed class MonitorForm : Form {
- [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetSystemTimes(out long idle,out long kernel,out long user);
- [StructLayout(LayoutKind.Sequential)] struct MemoryStatus {public uint Length,Load;public ulong Total,Available,PageTotal,PageAvailable,VirtualTotal,VirtualAvailable,Extended;}
- [DllImport("kernel32.dll",SetLastError=true)] static extern bool GlobalMemoryStatusEx(ref MemoryStatus m);
- readonly Label status=new(){AutoSize=true,Text="Ready",ForeColor=Color.Gainsboro};
- readonly Label metrics=new(){AutoSize=true,Font=new Font("Segoe UI",22),ForeColor=Color.FromArgb(190,165,255)};
- readonly Button start=new(){Text="Start monitoring",AutoSize=true},stop=new(){Text="Stop and save",AutoSize=true,Enabled=false},analyze=new(){Text="Open web analyzer",AutoSize=true};
- System.Threading.Timer? timer; readonly object gate=new(); bool recording; double ram90Seconds,ram95Seconds,peakPages,maxInterval; int pageCount,pressureReads; string topMemory="Not sampled";
- readonly Stopwatch clock=new(); readonly Queue<double> cpuHistory=new(),ramHistory=new(); readonly Panel graph=new(){Width=570,Height=140,BackColor=Color.FromArgb(25,28,40)}; readonly TextBox findings=new(){Multiline=true,ReadOnly=true,Width=570,Height=130,ScrollBars=ScrollBars.Vertical,BackColor=Color.FromArgb(25,28,40),ForeColor=Color.White}; readonly Process self=Process.GetCurrentProcess(); double peakCpu,peakRam,peakSelf,peakGpu,peakDisk,peakVram; int gpuCount,diskCount,vramCount; TimeSpan prevSelf; readonly Counters counters=new(); StreamWriter? writer; string? path; long pi,pk,pu; int count; double previous;
- public MonitorForm(){
- Text="NECROMANCER | Desktop preview";Size=new Size(700,740);MinimumSize=new Size(620,560);BackColor=Color.FromArgb(18,20,28);ForeColor=Color.White;Font=new Font("Segoe UI",11);
- var panel=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(24),AutoScroll=true};
- panel.Controls.Add(new Label{Text="NECROMANCER",AutoSize=true,Font=new Font("Segoe UI",24,FontStyle.Bold),ForeColor=Color.FromArgb(190,165,255)});
- panel.Controls.Add(new Label{Text="Local telemetry | CPU and physical memory",AutoSize=true});panel.Controls.Add(metrics);panel.Controls.Add(status);panel.Controls.Add(graph);panel.Controls.Add(findings);graph.Paint+=(_,ev)=>DrawGraph(ev.Graphics);findings.Text="Capture a session to generate local findings. GPU and disk counters may be unavailable.";
- var buttons=new FlowLayoutPanel{AutoSize=true};foreach(var b in new[]{start,stop,analyze}){b.BackColor=Color.FromArgb(48,42,66);b.ForeColor=Color.White;b.FlatStyle=FlatStyle.Flat;buttons.Controls.Add(b);}panel.Controls.Add(buttons);Controls.Add(panel);
- start.Click+=(_,_)=>BeginCapture();stop.Click+=(_,_)=>EndCapture();analyze.Click+=(_,_)=>{try{Process.Start(new ProcessStartInfo("https://ostherhuspl.github.io/necromancer/"){UseShellExecute=true});}catch(Exception ex){status.Text=ex.Message;}};
- FormClosing+=(_,_)=>{EndCapture();counters.Dispose();self.Dispose();};metrics.Text="CPU -- %   RAM -- %";
- }
- void BeginCapture(){using var dialog=new SaveFileDialog{Filter="CSV capture|*.csv",FileName="Necromancer-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".csv",OverwritePrompt=true};if(dialog.ShowDialog()!=DialogResult.OK)return;
- try{if(!GetSystemTimes(out pi,out pk,out pu))throw new InvalidOperationException("CPU counter unavailable.");path=dialog.FileName;writer=new StreamWriter(path,false,new UTF8Encoding(false)){AutoFlush=true};writer.WriteLine("Timestamp,Elapsed seconds,Sample interval seconds,CPU utilization,Physical Memory Load,GPU Load,Disk active time,VRAM usage %,Necromancer CPU %,Necromancer RAM MiB,Pages input per sec,Page reads per sec,GPU dedicated MiB all adapters,GPU shared MiB all adapters,Available RAM MiB,Commit load %");ram90Seconds=ram95Seconds=peakPages=maxInterval=0;pageCount=pressureReads=0;topMemory="Not sampled";count=0;previous=0;peakCpu=peakRam=peakSelf=peakGpu=peakDisk=peakVram=0;gpuCount=diskCount=vramCount=0;cpuHistory.Clear();ramHistory.Clear();prevSelf=self.TotalProcessorTime;counters.Reset();findings.Text="Recording...";clock.Restart();start.Enabled=false;stop.Enabled=true;status.Text="Recording locally...";recording=true;timer=new System.Threading.Timer(_=>{if(!Monitor.TryEnter(gate))return;try{if(recording)Sample();}finally{Monitor.Exit(gate);}},null,1000,1000);}catch(Exception ex){EndCapture();status.Text=ex.Message;}}
- void Sample(){try{if(!GetSystemTimes(out long i,out long k,out long u))throw new InvalidOperationException("CPU counter unavailable.");long total=k-pk+u-pu;double cpu=total>0?Math.Clamp(100.0*(total-(i-pi))/total,0,100):double.NaN;pi=i;pk=k;pu=u;var m=new MemoryStatus{Length=(uint)Marshal.SizeOf<MemoryStatus>()};if(!GlobalMemoryStatusEx(ref m)||m.Total==0)throw new InvalidOperationException("Memory counter unavailable.");double ram=100.0*(m.Total-m.Available)/m.Total;double elapsed=clock.Elapsed.TotalSeconds;string c=double.IsFinite(cpu)?cpu.ToString("F2",CultureInfo.InvariantCulture):"";double dt=elapsed-previous;self.Refresh();var nowSelf=self.TotalProcessorTime;double overhead=dt>0?Math.Max(0,(nowSelf-prevSelf).TotalSeconds/dt/Environment.ProcessorCount*100):0;prevSelf=nowSelf;var extra=counters.Read();double? gpu=extra.gpu,disk=extra.disk;double? commit=m.PageTotal>0?100.0*(m.PageTotal-m.PageAvailable)/m.PageTotal:null;maxInterval=Math.Max(maxInterval,dt);if(ram>=90)ram90Seconds+=dt;if(ram>=95)ram95Seconds+=dt;if(extra.pages.HasValue){pageCount++;peakPages=Math.Max(peakPages,extra.pages.Value);}if(ram>=90&&extra.reads>0)pressureReads++;if(count%15==0)topMemory=TopMemory();writer!.WriteLine(FormattableString.Invariant($"{DateTimeOffset.Now:o},{elapsed:F3},{dt:F3},{c},{ram:F2},{Csv(gpu)},{Csv(disk)},,{overhead:F3},{self.WorkingSet64/1048576.0:F2},{Csv(extra.pages)},{Csv(extra.reads)},{Csv(extra.dedicated)},{Csv(extra.shared)},{m.Available/1048576.0:F2},{Csv(commit)}"));peakCpu=Math.Max(peakCpu,double.IsFinite(cpu)?cpu:0);peakRam=Math.Max(peakRam,ram);peakSelf=Math.Max(peakSelf,overhead);if(gpu.HasValue){gpuCount++;peakGpu=Math.Max(peakGpu,gpu.Value);}if(disk.HasValue){diskCount++;peakDisk=Math.Max(peakDisk,disk.Value);}previous=elapsed;count++;int n=count;double ws=self.WorkingSet64/1048576.0;BeginInvoke((Action)(()=>{if(!recording)return;Push(cpuHistory,cpu);Push(ramHistory,ram);graph.Invalidate();metrics.Text=$"CPU {cpu:F1}%   RAM {ram:F1}%\nGPU {Display(gpu)}   Disk {Display(disk)}\nCollector CPU {overhead:F2}% | RAM {ws:F0} MiB\nPages in/s {extra.pages?.ToString("F1")??"N/A"} | GPU memory {extra.dedicated?.ToString("F0")??"N/A"} MiB";status.Text=$"Recording | {n} samples | {elapsed:F1} seconds";}));}catch(Exception ex){recording=false;try{BeginInvoke((Action)(()=>{EndCapture();status.Text=ex.Message;}));}catch(InvalidOperationException){}}}
- static string Csv(double? n)=>n.HasValue?n.Value.ToString("F2",CultureInfo.InvariantCulture):"";
- static string Display(double? n)=>n.HasValue?n.Value.ToString("F1")+"%":"N/A";
- static void Push(Queue<double> q,double n){q.Enqueue(n);while(q.Count>120)q.Dequeue();}
- void DrawGraph(Graphics g){g.Clear(graph.BackColor);using var grid=new Pen(Color.FromArgb(60,65,80));for(int i=0;i<=4;i++)g.DrawLine(grid,0,i*(graph.Height-1)/4,graph.Width,i*(graph.Height-1)/4);Draw(cpuHistory,Color.MediumPurple);Draw(ramHistory,Color.LightSkyBlue);void Draw(Queue<double> q,Color color){using var p=new Pen(color,2);var a=q.ToArray();for(int i=1;i<a.Length;i++)if(double.IsFinite(a[i-1])&&double.IsFinite(a[i]))g.DrawLine(p,(i-1)*graph.Width/119f,(float)((100-a[i-1])*graph.Height/100),i*graph.Width/119f,(float)((100-a[i])*graph.Height/100));}}
- static string TopMemory(){var list=new List<(string name,long bytes)>();foreach(var proc in Process.GetProcesses()){using(proc){try{list.Add((proc.ProcessName,proc.PrivateMemorySize64));}catch{}}}return string.Join("; ",list.OrderByDescending(x=>x.bytes).Take(5).Select(x=>$"{x.name}: {x.bytes/1048576.0:F0} MiB private bytes"));}
- string Report(){if(count==0)return "No samples recorded.";return $"Samples: {count} | CPU peak: {peakCpu:F1}% | RAM peak: {peakRam:F1}%\r\nGPU engine peak: {(gpuCount>0?Display(peakGpu):"N/A")} | Disk active peak: {(diskCount>0?Display(peakDisk):"N/A")}\r\nCollector CPU peak: {peakSelf:F2}%\r\nEstimated RAM >=90%: {ram90Seconds:F1}s | >=95%: {ram95Seconds:F1}s\r\nPeak pages input/sec: {(pageCount>0?peakPages.ToString("F1"):"N/A")} | High RAM with page reads: {pressureReads} samples\r\nLongest sample interval: {maxInterval:F3}s\r\nLast process snapshot: {topMemory}\r\n"+(peakRam>=90?"High physical memory load. Test closing unnecessary applications.\r\n":"No high RAM threshold observed.\r\n")+(peakCpu>=95?"High total CPU utilization observed; inspect per-process load.\r\n":"No high total CPU threshold observed.\r\n")+"No FPS or thermal data: cannot establish stutter causation. No settings changed.";}
- void EndCapture(){recording=false;timer?.Dispose();timer=null;lock(gate){clock.Stop();if(writer!=null){try{writer.Dispose();status.Text=$"Saved {count} samples: {path}";findings.Text=Report();File.WriteAllText(path+".report.txt",findings.Text);}catch(Exception ex){status.Text=ex.Message;}finally{writer=null;}}start.Enabled=true;stop.Enabled=false;}}
+
+internal sealed class MonitorForm : Form
+{
+    private static readonly Color Canvas = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(21, 21, 30);
+    private static readonly Color Surface = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(34, 34, 47);
+    private static readonly Color Ink = SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(239, 238, 250);
+    private static readonly Color Accent = SystemInformation.HighContrast ? SystemColors.HotTrack : Color.FromArgb(203, 181, 255);
+    private static readonly Color Blue = SystemInformation.HighContrast ? SystemColors.Highlight : Color.FromArgb(135, 206, 242);
+    private static readonly Color Border = SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(83, 78, 105);
+    private readonly ComboBox modes = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 235, AccessibleName = "Capture mode" };
+    private readonly ComboBox games = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 310, AccessibleName = "Game process" };
+    private readonly NumericUpDown seconds = new() { Minimum = 15, Maximum = 300, Value = 60, Width = 74, AccessibleName = "Capture seconds" };
+    private readonly TextBox scenario = new() { Width = 310, MaxLength = 100, PlaceholderText = "Game, scene, settings and route", AccessibleName = "Workload label" };
+    private readonly Button start = ActionButton("&Start capture", primary: true);
+    private readonly Button stop = ActionButton("S&top capture");
+    private readonly Button openReport = ActionButton("&Open capture folder");
+    private readonly Button refresh = ActionButton("&Refresh processes");
+    private readonly Label metric = LabelText("CPU unavailable    RAM unavailable    Disk unavailable", 15);
+    private readonly Label status = LabelText("Choose a capture mode to begin.", 10);
+    private readonly Label detail = LabelText("CPU (purple)   RAM (blue)   Last 120 seconds", 10);
+    private readonly ListView adapters = new() { Dock = DockStyle.Fill, View = View.Details,
+        FullRowSelect = true, AccessibleName = "Per-adapter GPU telemetry", HeaderStyle = ColumnHeaderStyle.Nonclickable,
+        BackColor = Surface, ForeColor = Ink, BorderStyle = BorderStyle.None };
+    private readonly Panel graph = new() { Dock = DockStyle.Fill, BackColor = Surface, AccessibleName = "CPU and RAM history" };
+    private readonly TextBox report = Readout("Capture observations and their evidence will appear here.");
+    private readonly TextBox benchmark = Readout("Capture a matched pair to compare display FPS, 1% lows, and P99 frame time.");
+    private readonly TextBox repairStatus = Readout("Repairs are optional. Review each change and its rollback before giving consent.");
+    private readonly Label baselineLabel = LabelText("Baseline: none selected", 11);
+    private readonly Label followupLabel = LabelText("Follow-up: none selected", 11);
+    private readonly Repairs repairs = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Necromancer", "Recovery"), new WindowsRepairBackend());
+    private readonly Button power = ActionButton("Review Power saver repair");
+    private readonly Button priority = ActionButton("Review game priority repair");
+    private readonly Button undoPower = ActionButton("Restore power plan");
+    private readonly Button undoPriority = ActionButton("Restore game priority");
+    private readonly Button keepPower = ActionButton("Close power plan journal");
+    private readonly Button keepPriority = ActionButton("Close game priority journal");
+    private readonly Queue<HardwareSample> history = new();
+    private BenchmarkRun? baseline, followup;
+    private SessionResult? last;
+    private CancellationTokenSource? active;
+    private bool closeAfterCapture;
+
+    public MonitorForm()
+    {
+        Text = "Necromancer";
+        MinimumSize = new Size(800, 700);
+        ClientSize = new Size(1160, 800);
+        StartPosition = FormStartPosition.CenterScreen;
+        BackColor = Canvas;
+        ForeColor = Ink;
+        Font = new Font("Segoe UI", 10);
+        AutoScaleMode = AutoScaleMode.Dpi;
+
+        modes.Items.AddRange(["Hardware only", "Frames and hardware", "Frames only"]);
+        modes.SelectedIndex = 0;
+        stop.Enabled = openReport.Enabled = false;
+        foreach (var column in new[] { ("Adapter / Windows LUID", 330), ("Engine", 95), ("Dedicated used / capacity", 185),
+            ("Shared used", 115), ("WDDM temperature", 150) })
+            adapters.Columns.Add(column.Item1, column.Item2);
+        graph.Paint += (_, e) => DrawGraph(e.Graphics);
+
+        var root = Grid(2);
+        root.Padding = new Padding(20, 12, 20, 14);
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var heading = Flow();
+        var title = LabelText("Necromancer", 25, FontStyle.Bold);
+        title.ForeColor = Accent;
+        heading.Controls.Add(title);
+        heading.Controls.Add(LabelText($"Windows performance diagnostics  |  {Session.Version}", 11));
+        root.Controls.Add(heading);
+        var tabs = new TabControl { Dock = DockStyle.Fill, AccessibleName = "Workspace" };
+        tabs.TabPages.Add(Tab("Capture", CapturePage()));
+        tabs.TabPages.Add(Tab("Report", report));
+        tabs.TabPages.Add(Tab("Benchmark", BenchmarkPage()));
+        tabs.TabPages.Add(Tab("Repairs", RepairPage()));
+        tabs.TabPages.Add(Tab("Privacy", PrivacyPageWithAnalyzer()));
+        root.Controls.Add(tabs);
+        Controls.Add(root);
+
+        modes.SelectedIndexChanged += (_, _) => SetBusy(false);
+        start.Click += async (_, _) => await StartAsync();
+        stop.Click += (_, _) => { stop.Enabled = false; active?.Cancel(); status.Text = "Finishing the local capture..."; };
+        refresh.Click += (_, _) => RefreshGames();
+        openReport.Click += (_, _) => { if (last is not null) ShellOpen(last.Directory, status); };
+        FormClosing += (_, e) =>
+        {
+            if (active is null) return;
+            e.Cancel = true;
+            closeAfterCapture = true;
+            active.Cancel();
+        };
+        RefreshGames();
+        SetBusy(false);
+    }
+
+    private Control CapturePage()
+    {
+        var layout = Grid(7);
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 51));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 49));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.Controls.Add(Flow(LabelText("Mode", 10), modes, LabelText("Seconds", 10), seconds,
+            LabelText("Workload", 10), scenario));
+        layout.Controls.Add(Flow(LabelText("Game", 10), games, refresh, start, stop, openReport));
+        layout.Controls.Add(metric);
+        layout.Controls.Add(graph);
+        layout.Controls.Add(detail);
+        layout.Controls.Add(adapters);
+        layout.Controls.Add(status);
+        return layout;
+    }
+
+    private Control BenchmarkPage()
+    {
+        var layout = Grid(5);
+        for (int i = 0; i < 4; i++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.Controls.Add(LabelText("Repeat the same route, scene and settings. Enter the same workload label for each capture.", 11));
+        layout.Controls.Add(Flow(baselineLabel, Command("Use latest as baseline", () => AssignRun(true, false)),
+            Command("Load baseline", () => AssignRun(true, true))));
+        layout.Controls.Add(Flow(followupLabel, Command("Use latest as follow-up", () => AssignRun(false, false)),
+            Command("Load follow-up", () => AssignRun(false, true))));
+        layout.Controls.Add(Flow(Command("Save comparison", SaveComparison),
+            LabelText("Use Frames only versus Frames and hardware to measure collector overhead.", 10)));
+        layout.Controls.Add(benchmark);
+        return layout;
+    }
+
+    private Control RepairPage()
+    {
+        var layout = Grid(4);
+        for (int i = 0; i < 3; i++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.Controls.Add(LabelText("Capture a baseline before applying a repair. Repeat it afterwards to measure the effect.", 11));
+        layout.Controls.Add(Flow(power, undoPower, keepPower));
+        layout.Controls.Add(Flow(priority, undoPriority, keepPriority));
+        layout.Controls.Add(repairStatus);
+        power.Click += (_, _) => RepairAction(RepairKind.BalancedPlan, "apply");
+        priority.Click += (_, _) => RepairAction(RepairKind.NormalPriority, "apply");
+        undoPower.Click += (_, _) => RepairAction(RepairKind.BalancedPlan, "restore");
+        undoPriority.Click += (_, _) => RepairAction(RepairKind.NormalPriority, "restore");
+        keepPower.Click += (_, _) => RepairAction(RepairKind.BalancedPlan, "close");
+        keepPriority.Click += (_, _) => RepairAction(RepairKind.NormalPriority, "close");
+        return layout;
+    }
+
+    private Control PrivacyPage()
+    {
+        return Readout("""
+            Necromancer runs locally. It does not send captures, diagnostics or repair data to a service.
+
+            Captures can include game and process names, hardware models and adapter identifiers, timestamps,
+            workload labels, performance counters and frame durations. Reports and CSV files stay in the folder
+            you choose. Review them before sharing and delete the folder to remove its captures.
+
+            Recovery records contain the original and requested setting, the consent time and, for a priority
+            change, the process ID and start time. Restore an active repair before deleting its recovery record.
+            The recovery folder is Necromancer\Recovery in your local application data. Windows can virtualize
+            that location for a packaged installation.
+
+            Frame captures launch the bundled PresentMon console and use Windows ETW. The app does not request
+            elevation or change ETW permissions. A separate browser action opens the existing web analyzer.
+
+            See PRIVACY.md and THIRD_PARTY_NOTICES.md in the distribution.
+            """);
+    }
+
+    private async Task StartAsync()
+    {
+        var mode = (CaptureMode)modes.SelectedIndex;
+        var game = games.SelectedItem as GameProcess;
+        if (mode != CaptureMode.Hardware && game is null)
+        {
+            status.Text = "Select the running game to capture frames.";
+            return;
+        }
+
+        using var folder = new FolderBrowserDialog { Description = "Choose a folder for local captures",
+            UseDescriptionForTitle = true };
+        if (folder.ShowDialog(this) != DialogResult.OK) return;
+
+        string? destination = null;
+        try
+        {
+            destination = Directory.CreateDirectory(Path.Combine(folder.SelectedPath,
+                $"Necromancer-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}"[..40])).FullName;
+            history.Clear();
+            adapters.Items.Clear();
+            graph.Invalidate();
+            report.Text = "Capturing...";
+            metric.Text = mode == CaptureMode.FramesOnly ? "Hardware collector is off" : "Waiting for the first hardware sample";
+            var request = new CaptureRequest(mode, mode == CaptureMode.Hardware ? null : game,
+                (int)seconds.Value, scenario.Text.Trim(), PowerLine());
+            active = new CancellationTokenSource();
+            var token = active.Token;
+            var progress = new Progress<SessionProgress>(UpdateCapture);
+            SetBusy(true);
+            status.Text = $"Recording locally for {request.Seconds} seconds...";
+            last = await Task.Run(() => Session.RunAsync(destination, request, progress, PowerLine, token));
+            report.Text = last.Text.ReplaceLineEndings();
+            File.WriteAllText(Path.Combine(destination, "benchmark-run.json"), JsonSerializer.Serialize(last.Benchmark, Session.Json));
+            status.Text = last.Partial ? "Partial capture saved." : "Capture saved. Open Report to review the evidence.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+            InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
+        {
+            status.Text = "Capture could not finish. " + ex.Message;
+            report.Text = destination is null ? status.Text : status.Text + Environment.NewLine + destination;
+        }
+        finally
+        {
+            active?.Dispose();
+            active = null;
+            SetBusy(false);
+            if (closeAfterCapture) Close();
+        }
+    }
+
+    private void UpdateCapture(SessionProgress progress)
+    {
+        if (active is null || active.IsCancellationRequested || progress.Hardware is not { } sample) return;
+        history.Enqueue(sample);
+        while (history.TryPeek(out var oldest) && Stopwatch.GetElapsedTime(oldest.Qpc, sample.Qpc).TotalSeconds > 120)
+            history.Dequeue();
+        graph.Invalidate();
+        metric.Text = $"CPU {Format(sample.Cpu, "%")}    RAM {Format(sample.Ram, "%")}    Disk {Format(sample.Counters.Disk, "%")}";
+        detail.Text = $"CPU (purple)   RAM (blue)   Last 120 seconds   |   Collector {Format(sample.CollectorCpu, "%")} CPU, {Format(sample.CollectorMiB, " MiB")}";
+        status.Text = $"Recording locally  |  {progress.Samples} hardware samples  |  {progress.Seconds:F0} s";
+        adapters.BeginUpdate();
+        try
+        {
+            // Keep selection and scroll position stable while the adapters remain the same.
+            if (adapters.Items.Count != sample.Gpus.Length ||
+                sample.Gpus.Where((g, i) => (AdapterId?)adapters.Items[i].Tag != g.Info.Id).Any())
+            {
+                adapters.Items.Clear();
+                foreach (var g in sample.Gpus)
+                {
+                    var item = new ListViewItem([$"{g.Info.Name} {g.Info.Id}", "", "", "", ""]) { Tag = g.Info.Id };
+                    adapters.Items.Add(item);
+                }
+            }
+            for (int i = 0; i < sample.Gpus.Length; i++)
+            {
+                var g = sample.Gpus[i];
+                var item = adapters.Items[i];
+                item.SubItems[1].Text = Format(g.Load?.EnginePercent, "%");
+                item.SubItems[2].Text = $"{Format(g.Load?.DedicatedMiB, "")} / {Format(g.Info.DedicatedCapacityMiB, " MiB")}";
+                item.SubItems[3].Text = Format(g.Load?.SharedMiB, " MiB");
+                item.SubItems[4].Text = Format(g.TemperatureC, " C");
+            }
+        }
+        finally { adapters.EndUpdate(); }
+    }
+
+    private void SetBusy(bool busy)
+    {
+        modes.Enabled = scenario.Enabled = seconds.Enabled = start.Enabled = !busy;
+        games.Enabled = refresh.Enabled = !busy && (CaptureMode)modes.SelectedIndex != CaptureMode.Hardware;
+        stop.Enabled = busy;
+        openReport.Enabled = !busy && last is not null;
+        foreach (var button in new[] { power, priority, undoPower, undoPriority, keepPower, keepPriority })
+            button.Enabled = !busy;
+    }
+
+    private void RefreshGames()
+    {
+        var list = new List<GameProcess>();
+        using var self = Process.GetCurrentProcess();
+        int? prior = (games.SelectedItem as GameProcess)?.Pid;
+        foreach (var p in Process.GetProcesses())
+        {
+            using (p)
+            {
+                try
+                {
+                    if (p.Id > 4 && p.Id != Environment.ProcessId && p.SessionId == self.SessionId)
+                        list.Add(new(p.Id, p.ProcessName, p.StartTime.ToUniversalTime().Ticks));
+                }
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+            }
+        }
+        games.Items.Clear();
+        games.Items.AddRange(list.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ThenBy(p => p.Pid).Cast<object>().ToArray());
+        if (prior.HasValue) games.SelectedItem = list.Find(p => p.Pid == prior);
+    }
+
+    private void DrawGraph(Graphics graphics)
+    {
+        int height = graph.ClientSize.Height, width = graph.ClientSize.Width;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var grid = new Pen(Border);
+        for (int i = 0; i <= 4; i++)
+        {
+            int y = i * (height - 1) / 4;
+            graphics.DrawLine(grid, 38, y, width, y);
+            TextRenderer.DrawText(graphics, (100 - i * 25).ToString(), Font,
+                new Point(2, Math.Clamp(y - 8, 0, Math.Max(0, height - 19))), Ink);
+        }
+        var values = history.ToArray();
+        if (values.Length < 2) return;
+        Draw(s => s.Cpu, Accent);
+        Draw(s => s.Ram, Blue);
+
+        void Draw(Func<HardwareSample, double?> select, Color color)
+        {
+            using var pen = new Pen(color, 2);
+            long start = values[^1].Qpc - 120 * Stopwatch.Frequency;
+            PointF Point(HardwareSample sample, double percent) => new(
+                38 + (float)((sample.Qpc - start) / (120d * Stopwatch.Frequency) * (width - 39)),
+                (float)((100 - percent) * (height - 1) / 100));
+            for (int i = 1; i < values.Length; i++)
+                if (values[i].Interval <= 2 && select(values[i - 1]) is double previous && select(values[i]) is double next)
+                    graphics.DrawLine(pen, Point(values[i - 1], previous), Point(values[i], next));
+        }
+    }
+
+    private void AssignRun(bool before, bool load)
+    {
+        try
+        {
+            BenchmarkRun? run = last?.Benchmark;
+            if (load)
+            {
+                using var dialog = new OpenFileDialog { Filter = "Benchmark run|benchmark-run.json|JSON file|*.json" };
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                if (new FileInfo(dialog.FileName).Length > 16384) throw new InvalidDataException("This benchmark file is too large.");
+                run = JsonSerializer.Deserialize<BenchmarkRun>(File.ReadAllText(dialog.FileName), Session.Json);
+            }
+            if (run is null) throw new InvalidOperationException("Capture or load a benchmark run first.");
+            if (!Enum.IsDefined(run.Mode) || run.Seconds is < 15 or > 300 || run.Process is null || run.Scenario is null ||
+                run.Stats is { } stats && (stats.DisplayFps <= 0 || stats.OnePercentLow <= 0 || stats.P99Ms <= 0 ||
+                    stats.SpanSeconds <= 0 || stats.Coverage is < 0 or > 1))
+                throw new InvalidDataException("The selected benchmark file is invalid.");
+            string label = $"{run.Process} | {run.Mode} | {run.Seconds} s";
+            if (before) { baseline = run; baselineLabel.Text = "Baseline: " + label; }
+            else { followup = run; followupLabel.Text = "Follow-up: " + label; }
+            benchmark.Text = RenderComparison();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or JsonException or UnauthorizedAccessException)
+        {
+            benchmark.Text = ex.Message;
+        }
+    }
+
+    private string RenderComparison()
+    {
+        if (baseline is null || followup is null) return "Choose both captures to compare.";
+        var result = Diagnostics.Compare(baseline, followup);
+        if (!result.Comparable) return result.Description;
+        return $"""
+            {result.Description}
+
+            Game: {baseline.Process}
+            Workload: {baseline.Scenario}
+            Baseline: {baseline.Mode} | {baseline.Stats!.Count:N0} frames
+            Follow-up: {followup.Mode} | {followup.Stats!.Count:N0} frames
+
+            Display FPS: {baseline.Stats.DisplayFps:F2} to {followup.Stats.DisplayFps:F2} ({result.FpsPercent:+0.00;-0.00;0.00}%)
+            1% low: {baseline.Stats.OnePercentLow:F2} to {followup.Stats.OnePercentLow:F2} ({result.OnePercentLowPercent:+0.00;-0.00;0.00}%)
+            P99 frame time: {baseline.Stats.P99Ms:F2} to {followup.Stats.P99Ms:F2} ms ({result.P99Milliseconds:+0.00;-0.00;0.00} ms)
+            """;
+    }
+
+    private void SaveComparison()
+    {
+        if (baseline is null || followup is null || !Diagnostics.Compare(baseline, followup).Comparable)
+        {
+            benchmark.Text = RenderComparison();
+            return;
+        }
+        using var save = new SaveFileDialog { Filter = "Text report|*.txt", FileName = "Necromancer-benchmark.txt" };
+        if (save.ShowDialog(this) != DialogResult.OK) return;
+        try { File.WriteAllText(save.FileName, RenderComparison()); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { benchmark.Text = ex.Message; }
+    }
+
+    private void RepairAction(RepairKind kind, string action)
+    {
+        try
+        {
+            if (action == "apply")
+            {
+                var plan = repairs.Preview(kind, games.SelectedItem as GameProcess);
+                var reason = kind == RepairKind.BalancedPlan
+                    ? "This can increase power use and heat. Restore returns to Power saver."
+                    : "This can change scheduling for the selected process until it exits. Restore returns to its recorded priority.";
+                if (!Confirm($"Current: {Setting(plan, plan.Original)}\nChange to: {Setting(plan, plan.Proposed)}\n\n{reason}\n\nApply this change?")) return;
+                var entry = repairs.Apply(plan, consent: true);
+                repairStatus.Text = $"Windows confirmed {Setting(plan, plan.Proposed)}. Recovery record {entry.Id}.";
+                return;
+            }
+
+            var existing = repairs.ReadEntry(kind);
+            if (existing is not { State: RepairState.Pending or RepairState.Applied })
+            {
+                repairStatus.Text = "There is no active journal for this action.";
+                return;
+            }
+            if (action == "restore")
+            {
+                if (!Confirm($"Restore {Setting(existing.Plan, existing.Plan.Original)}?")) return;
+                repairs.Rollback(existing, consent: true);
+                repairStatus.Text = "Windows confirmed the original setting.";
+            }
+            else
+            {
+                if (!Confirm("Close this recovery record and keep the current setting? This removes the in-app restore option for this record.")) return;
+                repairs.Keep(existing, consent: true);
+                repairStatus.Text = "Recovery record closed. The current setting was kept.";
+            }
+        }
+        catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or
+            InvalidOperationException or JsonException or ArgumentException or UnauthorizedAccessException)
+        {
+            repairStatus.Text = ex.Message;
+        }
+
+        bool Confirm(string message) => MessageBox.Show(this, message, "Confirm Windows setting",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
+    private static string Setting(RepairPlan plan, string value) =>
+        plan.Kind == RepairKind.BalancedPlan ? value == Repairs.Saver ? "Power saver" : "Balanced" :
+        $"{plan.Target}: {(value == Repairs.Idle ? "Idle" : value == Repairs.BelowNormal ? "Below normal" : "Normal")} priority";
+
+    private static string PowerLine() => SystemInformation.PowerStatus.PowerLineStatus switch
+    {
+        PowerLineStatus.Online => "AC",
+        PowerLineStatus.Offline => "Battery",
+        _ => "Unknown"
+    };
+
+    private static string Format(double? value, string unit) => value.HasValue ? $"{value:F1}{unit}" : "Unavailable";
+
+    private static void ShellOpen(string destination, Label label)
+    {
+        try { Process.Start(new ProcessStartInfo(destination) { UseShellExecute = true })?.Dispose(); }
+        catch (System.ComponentModel.Win32Exception ex) { label.Text = ex.Message; }
+    }
+
+    private Control Command(string text, Action action)
+    {
+        var button = ActionButton(text);
+        button.Click += (_, _) => action();
+        return button;
+    }
+
+    private Control PrivacyPageWithAnalyzer()
+    {
+        var layout = Grid(2);
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.Controls.Add(Flow(Command("Open web analyzer", () => ShellOpen("https://ostherhuspl.github.io/necromancer/", status))));
+        layout.Controls.Add(PrivacyPage());
+        return layout;
+    }
+
+    private static TableLayoutPanel Grid(int rows) => new() { Dock = DockStyle.Fill, AutoScroll = true,
+        ColumnCount = 1, RowCount = rows, BackColor = Canvas, Padding = new Padding(14) };
+
+    private static FlowLayoutPanel Flow(params Control[] controls)
+    {
+        var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true,
+            Margin = new Padding(0, 0, 0, 4) };
+        panel.Controls.AddRange(controls);
+        return panel;
+    }
+
+    private static TabPage Tab(string text, Control content)
+    {
+        var tab = new TabPage(text) { BackColor = Canvas, ForeColor = Ink };
+        content.Dock = DockStyle.Fill;
+        tab.Controls.Add(content);
+        return tab;
+    }
+
+    private static Label LabelText(string text, float size, FontStyle style = FontStyle.Regular) =>
+        new() { Text = text, AutoSize = true, ForeColor = Ink, Font = new Font("Segoe UI", size, style),
+            Margin = new Padding(4, 8, 12, 8) };
+
+    private static Button ActionButton(string text, bool primary = false)
+    {
+        var button = new Button { Text = text, AutoSize = true, Padding = new Padding(8, 3, 8, 3),
+            BackColor = primary && !SystemInformation.HighContrast ? Color.FromArgb(104, 76, 158) : Surface,
+            ForeColor = Ink, FlatStyle = FlatStyle.Flat };
+        button.FlatAppearance.BorderColor = Border;
+        return button;
+    }
+
+    private static TextBox Readout(string text) => new() { Text = text, Multiline = true, ReadOnly = true,
+        ScrollBars = ScrollBars.Vertical, BackColor = Surface, ForeColor = Ink, BorderStyle = BorderStyle.FixedSingle,
+        Font = new Font("Segoe UI", 11), Margin = new Padding(4) };
 }

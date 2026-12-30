@@ -1,31 +1,35 @@
-# NECROMANCER
-Local-first gaming telemetry diagnostics. Version 0.5.0 MVP.
+# Necromancer
 
-## Run
-Open `index.html` in a modern browser, or serve this directory using `python -m http.server 8000`. For GitHub Pages, publish the repository root from Settings > Pages. No dependencies or network requests. Start with the synthetic demo.
+Necromancer is a local Windows gaming performance diagnostic tool. The current desktop build is **1.0.0-rc.1** for hardware acceptance. The commercial target is a one-time **USD 7.99** Microsoft Store purchase, with no subscriptions, ads or account requirement.
 
-## Workflow
-Export sensor logs from HWiNFO or frame logs from PresentMon as CSV. Import one file, verify detected columns, choose FPS or milliseconds and select per-frame mode only for actual individual frame rows. Filter to the game process if present. Review findings and export JSON or print to PDF. Separate captures are not synchronized or merged in this version. Same-row associations require metrics in the same CSV. The timeline is sample-index based, not time based. Thresholds are generic screening heuristics, not hardware-specific limits. 1% low is 1000 divided by the mean of the slowest ceil(1% of frames) frame times. Periodic FPS samples cannot establish true per-frame 1% lows. Input supports comma, semicolon and tab delimiters and decimal commas in quoted or semicolon-separated fields. UTF-8 with Windows-1252 fallback. HWiNFO date/time captures exclude non-data footer rows. Native presented frame time is preferred. Reported window 1% lows are distinct from session per-frame 1% lows. Duplicate sensor names show column numbers. Timestamps are shown in the event table and chart cursor. No settings are changed. Large captures can be slow; 100 MB input limit.
+## Windows desktop
 
-## Capture
-Download `collector.ps1` and inspect its source. Run from PowerShell: `powershell -NoProfile -File .\collector.ps1 -Seconds 120`. It samples Windows CIM performance counters and writes a CSV and hardware inventory JSON to a new directory in the current folder. No administrator access, driver installation or execution policy changes are requested. If local policy blocks scripts, use an approved execution method. The collector prints live CPU/RAM/disk metrics to the console; it does not capture FPS, temperatures or GPU telemetry. Import the resulting CSV into the web application. Hardware models and a verified thermal limit can be entered manually. Session comparison is in-memory and requires comparable captures.
+Open the successful **Windows release candidate** run in [GitHub Actions](https://github.com/ostherhuspl/necromancer/actions/workflows/desktop.yml) for the candidate commit. Download `Necromancer-1.0.0-rc.1-win-x64`, verify the inner files against `SHA256SUMS.txt`, extract the portable ZIP and run `Necromancer.exe`. The app and bundled PresentMon are included. Keep the executable alongside the `tools` directory. The acceptance builds are unsigned. The acceptance target is Windows 11 24H2 or newer on x64.
 
-## Tests
-`node test.js` (Node.js required only for tests). Browser integration and real-world exporter compatibility still require validation. Synthetic demo is not real telemetry.
+1. Select **Hardware only**, **Frames and hardware** or **Frames only**. For frame capture, select the running game by its process ID. Set a capture duration and optionally add a workload label.
+2. Start the capture and choose a local destination. The app creates a session folder with the hardware and per-adapter tables when enabled, the displayed-frame table when valid frames are available, and text and JSON reports.
+3. Read the report for the evidence and its limits. For benchmark comparisons, capture the same game, route and settings under the same AC or battery state and duration. Save two runs under the same workload label. Use **Benchmark** to choose the latest capture or reload an earlier `benchmark-run.json`.
+4. The **Repairs** tab previews two limited changes. It can switch the built-in Power saver plan to Balanced or restore a selected process from Idle or Below normal priority to Normal. It asks for consent, saves the previous value, reads back the new value and offers restoration. The process repair applies to that running instance only. Run a matched benchmark before and after the change to see its effect.
 
-## Roadmap
-Timestamp alignment across sources, baseline comparison, hardware-specific thresholds, Windows event log importer, browser integration tests, localization, and larger-capture streaming.
+### How to read the measurements
 
-## Privacy
-No telemetry is transmitted by the application. Exported reports can contain source filenames and process names. Review before sharing.
-## Desktop preview
-Windows x64 portable WinForms application. Download the artifact from a successful Desktop build in Actions (GitHub sign-in required), extract the ZIP and open Necromancer.exe. No PowerShell or .NET installation required. Unsigned preview may trigger SmartScreen; verify the source and build before running. Native Windows API CPU and physical memory sampling, monotonic timing, live display, CSV export and optional browser analysis. No FPS, GPU sensors, temperatures or disk counters yet in this preview; use the existing collector or external CSVs for those metrics. No automatic upload. Runtime testing on Windows is pending.
+- CPU and RAM come from Windows APIs. Disk activity, disk-backed paging and GPU usage come from Windows PDH. GPU metrics match the DXGI adapter LUID. Engine load is the busiest engine aggregated across processes on that adapter. Dedicated and shared allocations are separate from physical capacity, process budget or eviction evidence. Integrated adapters may expose little or no dedicated capacity.
+- WDDM reports the primary temperature sensor on physical index 0 for each logical adapter. Driver support determines availability. The report uses a driver warning threshold only when the driver supplies one. CPU package, GPU hot-spot, VRAM junction and additional linked-device sensors are outside this build.
+- The pinned PresentMon console measures displayed-frame duration. The app discards undisplayed rows, requires a dominant swap chain and joins display time to the nearest reliable hardware sample within 750 ms using Windows QPC. Wall-clock time is for display and export. Correlation is host-wide context and cannot establish causation or identify the renderer GPU.
+- Average display FPS is 1000 divided by mean displayed duration. The 1% low is 1000 divided by the mean of the slowest ceil(1%) durations. Benchmark comparisons require at least 120 valid frames, at least 80% planned timestamp span, similar measured spans and matching workload metadata. Compare repeated runs to account for run-to-run variation.
+- Missing readings appear as Unavailable and are blank in CSV. Some Windows ETW configurations restrict frame capture. Necromancer never elevates itself, changes ETW permissions or installs a sensor driver.
 
-## Desktop 0.5 preview
-Live CPU/RAM chart (purple/blue), Windows PDH disk activity and busiest GPU engine estimate, collector CPU and working set, local text report. GPU metric is the busiest engine aggregated across processes, not dedicated GPU board utilization; unavailable counters are blank. VRAM, thermal sensors, FPS and automatic repairs remain unimplemented. Windows runtime validation pending. No settings modified.
+## Browser analyzer and PowerShell collector
 
-## Desktop 0.6 preview
-Background timer with serialized sampling and measured intervals; pages input/sec and page reads/sec (disk-backed hard faults, not necessarily pagefile); available physical memory and system commit load; aggregate dedicated/shared GPU memory across adapters in MiB (not per-GPU capacity or VRAM percentage); last periodic top private-memory process snapshot in local report. RAM threshold durations are interval estimates. Process names remain local unless the user shares the report. FPS, temperature, per-adapter capacity and repair remain pending. No system changes.
+Open `index.html` in a browser or run `python -m http.server 8000` in the repository. The web analyzer imports one CSV at a time, including HWiNFO, PresentMon, and the desktop's hardware and frame files. Verify detected columns, choose FPS or milliseconds, and select per-frame mode only for individual frame rows. Filter to the game process if present. Review the timeline, export JSON or print to PDF. Synchronization across native captures is a desktop feature. The browser supports CSV, TSV and semicolon-delimited input, UTF-8 with Windows-1252 fallback, and a 100 MB file limit. Synthetic demo data is labeled.
 
-## 0.6.1 analyzer correction
-Strict frame header matching; native collector captures must not infer frame timing from unrelated columns. New memory and collector metrics are visible in the web analyzer. Regression tests cover the native schema.
+The standalone `collector.ps1` still captures Windows CIM performance counters and hardware inventory independently of the desktop. Run `powershell -NoProfile -File .\collector.ps1 -Seconds 120` from its directory. Import the generated CSV in the browser analyzer.
+
+## Build and verification
+
+- `node test.js` runs the web analyzer regression suite.
+- `dotnet run --project tests/Necromancer.Tests.csproj -c Release` runs regression tests. On Windows it also reads native counters, runs a capture through report export, and verifies priority rollback on a disposable process.
+- On Windows, run `.\packaging\Build-Windows.ps1` with the pinned SDK from `global.json` and the Windows SDK installed. It creates a self-contained portable ZIP and an unsigned acceptance MSIX. CI runs MakeAppx validation, checks unpacked binary hashes and starts the desktop executable in smoke-test mode.
+- To build a Store staging MSIX, supply `-StoreIdentityName`, `-StorePublisher` and `-StorePublisherDisplayName` from the exact Partner Center product identity. Set `-PackageVersion` for the intended submission. The script creates the package locally. It does not sign, submit, or publish it.
+
+[Hardware acceptance](HARDWARE_ACCEPTANCE.md) · [Release checklist](RELEASE_CHECKLIST.md) · [Privacy](PRIVACY.md) · [Dependency licenses](THIRD_PARTY_NOTICES.md)
