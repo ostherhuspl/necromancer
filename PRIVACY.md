@@ -8,7 +8,7 @@ A hardware capture records timestamps, system and collector resource usage, hard
 
 ## Repair journals
 
-A repair requires an explicit confirmation. Its recovery file records the original and requested values, consent timestamp, state and, for priority repairs, the selected process name, ID and start time. These files are stored under `Necromancer\Recovery` in the current user's local application data. Windows may virtualize this location for MSIX. Restore an active repair before removing its journal. The app does not change ETW permissions, install drivers, modify security settings, or request elevation.
+A repair requires an explicit confirmation. Its recovery file records the original and requested values, consent timestamp, state and, for priority repairs, the selected process name, ID and start time. These files are stored under `Necromancer\Recovery` in the current user's local application data. Windows may virtualize this location for MSIX. Restore an active repair before removing its journal. The app can offer a separate repeat capture with Windows administrator approval if the frame trace was denied. It does not change ETW permissions or group membership, install drivers, or modify security settings.
 
 ## Retention and disclosure
 

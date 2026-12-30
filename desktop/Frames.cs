@@ -3,7 +3,9 @@ using System.Globalization;
 using Microsoft.VisualBasic.FileIO;
 
 internal sealed record DisplayFrame(long Qpc, double Milliseconds, string Chain);
-internal sealed record FrameCapture(DisplayFrame[] Frames, int Chains, int Rejected, int Undisplayed, string Status);
+internal enum FrameIssue { None, TraceAccessDenied, TraceSessionConflict, TraceStartupFailed, PresentMonFailed }
+internal sealed record FrameCapture(DisplayFrame[] Frames, int Chains, int Rejected, int Undisplayed,
+    string Status, FrameIssue Issue = FrameIssue.None, string? Detail = null);
 internal sealed record FrameStats(int Count, double DisplayFps, double OnePercentLow, double MedianMs,
     double P95Ms, double P99Ms, double SpanSeconds, double Coverage);
 
@@ -118,24 +120,58 @@ internal static class PresentMon
                 seconds.ToString(CultureInfo.InvariantCulture), "--terminate_after_timed",
                 "--terminate_on_proc_exit", "--no_console_stats", "--no_track_input")
         };
+        process.StartInfo.RedirectStandardError = true;
         long start = Stopwatch.GetTimestamp();
         if (!process.Start()) return Frames.Empty("PresentMon could not start.");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var errors = ReadTraceErrorsAsync(process.StandardError, timeout.Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(seconds + 12));
-        try { await process.WaitForExitAsync(timeout.Token); }
+        string errorText;
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+            errorText = await errors;
+        }
         catch (OperationCanceledException)
         {
             await EndSessionAsync(executable, session, process);
+            try { await errors; }
+            catch (OperationCanceledException) { }
             if (token.IsCancellationRequested) throw;
             return Frames.Empty("PresentMon did not finish within the allotted time.");
         }
 
         long end = Stopwatch.GetTimestamp();
-        if (process.ExitCode != 0)
-            return Frames.Empty($"PresentMon exited with code {process.ExitCode}. Check ETW permissions and driver support.");
+        if (process.ExitCode != 0) return FailedCapture(process.ExitCode, errorText);
         if (target.HasExited)
             return Frames.Empty("The selected game process ended before its capture could be confirmed.");
         return Frames.Read(rawPath, game.Pid, start, end, Stopwatch.Frequency);
+    }
+
+    internal static FrameCapture FailedCapture(int code, string stderr)
+    {
+        // Read the failure line from the pinned console. Exit code 6 is shared by several ETW errors.
+        var lines = stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string? detail = lines.FirstOrDefault(line => line.StartsWith("error:", StringComparison.OrdinalIgnoreCase));
+        if (code == 6 && detail?.Contains("failed to start trace session: access denied", StringComparison.OrdinalIgnoreCase) == true)
+            return new([], 0, 0, 0, "Windows denied access to the frame trace.", FrameIssue.TraceAccessDenied, detail);
+        if (code == 6 && detail?.Contains("already running", StringComparison.OrdinalIgnoreCase) == true)
+            return new([], 0, 0, 0, "PresentMon reported a trace session conflict.", FrameIssue.TraceSessionConflict, detail);
+        return new([], 0, 0, 0, code == 6
+            ? "PresentMon could not start the Windows frame trace (exit 6)."
+            : $"PresentMon exited with code {code}.",
+            code == 6 ? FrameIssue.TraceStartupFailed : FrameIssue.PresentMonFailed, detail);
+    }
+
+    private static async Task<string> ReadTraceErrorsAsync(StreamReader reader, CancellationToken token)
+    {
+        const int limit = 8192;
+        var retained = new System.Text.StringBuilder();
+        var buffer = new char[1024];
+        int read;
+        while ((read = await reader.ReadAsync(buffer.AsMemory(), token)) != 0)
+            if (retained.Length < limit) retained.Append(buffer, 0, Math.Min(read, limit - retained.Length));
+        return retained.ToString();
     }
 
     private static async Task EndSessionAsync(PresentMonExecutable executable, string session, Process process)

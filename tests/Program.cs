@@ -15,6 +15,9 @@ var tests = new (string Name, Action Run)[]
     ("WDDM sentinel temperatures are unavailable", Temperature),
     ("Game picker prioritizes named windows and hides background processes by default", PickerWindows),
     ("Game picker keeps only an explicitly selected running instance", PickerIdentity),
+    ("PresentMon explains ETW access denial without assuming it from exit 6", TraceFailures),
+    ("Results distinguish memory pressure from supported automatic repairs", RecommendRepairs),
+    ("Batch fixes require consent and journal each verified setting", ApplyRecommended),
     ("PresentMon v2 accepts only selected PID and valid display rows", FrameParsing),
     ("PresentMon rejects ambiguous swap chains and unsupported schemas", AmbiguousChains),
     ("Frame metrics use displayed intervals", FrameMetrics),
@@ -85,6 +88,48 @@ static void PickerIdentity()
     Check(GameTargets.SelectionIndex([window], reopened) == 0);
     Check(GameTargets.SelectionIndex([], reopened) == -1);
 }
+
+static void TraceFailures()
+{
+    var denied = PresentMon.FailedCapture(6, "warning: elevated privilege may be needed.\r\nerror: failed to start trace session: access denied.\r\n");
+    Check(denied.Issue == FrameIssue.TraceAccessDenied && denied.Detail?.Contains("access denied") == true);
+    Check(PresentMon.FailedCapture(6, "").Issue == FrameIssue.TraceStartupFailed);
+    Check(PresentMon.FailedCapture(6, "error: a trace session named \"Test\" is already running.").Issue == FrameIssue.TraceSessionConflict);
+    Check(PresentMon.FailedCapture(2, "error: access denied.").Issue == FrameIssue.PresentMonFailed);
+}
+
+static CaptureReport MemoryCapture() =>
+    new("test", Guid.NewGuid(), DateTimeOffset.UtcNow, 0, 1000,
+        new(CaptureMode.Combined, new GameProcess(2030, "ExampleGame", 1), 60, "", "AC"), "AC",
+        false, 60, 65, 94.4, 10.6, 92, .9, 134, 45000, 49, 48, 0, 1, null, [], null,
+        "Windows denied access to the frame trace.", 0, 0, 0, null, [], FrameIssue.TraceAccessDenied, "access denied");
+
+static void RecommendRepairs() => InTemp(folder =>
+{
+    var report = MemoryCapture();
+    var backend = new TestBackend { Value = Repairs.Balanced, Priority = Repairs.Normal };
+    var repairs = new Repairs(folder, backend);
+    var review = Results.Review(report, repairs);
+    var text = Results.Summary(report, review);
+    Check(review.Changes.Length == 0 && backend.Writes == 0);
+    Check(text.Contains("49 of 60") && text.Contains("administrator approval") && text.Contains("No supported"));
+    backend.Value = Repairs.Saver;
+    Check(Results.Review(report with { Partial = true }, repairs).Changes.Length == 0);
+});
+
+static void ApplyRecommended() => InTemp(folder =>
+{
+    var backend = new TestBackend { Priority = Repairs.BelowNormal };
+    var repairs = new Repairs(folder, backend);
+    var review = Results.Review(MemoryCapture(), repairs);
+    Check(review.Changes.Length == 2);
+    Check(Results.Apply(review, repairs, consent: false).Count == 0 && backend.Writes == 0);
+    backend.Priority = Repairs.Normal;
+    var outcomes = Results.Apply(review, repairs, consent: true);
+    Check(outcomes[0].Confirmed?.State == RepairState.Applied && outcomes[1].Error is not null && backend.Writes == 1);
+    Check(repairs.ReadEntry(RepairKind.NormalPriority) is null && repairs.ReadEntry(RepairKind.BalancedPlan) is not null);
+    Check(repairs.Rollback(outcomes[0].Confirmed!, true).State == RepairState.Restored && backend.Value == Repairs.Saver);
+});
 
 static void FrameParsing()
 {
@@ -315,11 +360,13 @@ internal sealed class TestBackend : IRepairBackend
     public string Value { get; set; } = Repairs.Saver;
     public int Writes { get; private set; }
     public bool FailAfterWrite { get; set; }
-    public string Read(RepairKind kind, GameProcess? target) => Value;
+    public string Priority { get; set; } = Repairs.Normal;
+    public string Read(RepairKind kind, GameProcess? target) => kind == RepairKind.BalancedPlan ? Value : Priority;
 
     public void Write(RepairKind kind, GameProcess? target, string value)
     {
-        Value = value;
+        if (kind == RepairKind.BalancedPlan) Value = value;
+        else Priority = value;
         Writes++;
         if (FailAfterWrite) throw new IOException("Injected post-write failure.");
     }

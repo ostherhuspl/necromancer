@@ -24,16 +24,20 @@ internal sealed class Repairs(string directory, IRepairBackend backend)
 
     public RepairPlan Preview(RepairKind kind, GameProcess? target)
     {
-        if (kind == RepairKind.BalancedPlan) target = null;
         if (kind == RepairKind.NormalPriority && target is null)
             throw new InvalidOperationException("Select the running game first.");
+        return Suggest(kind, target) ?? throw new InvalidOperationException(kind == RepairKind.BalancedPlan
+            ? "This repair requires the Windows Power saver plan to be active."
+            : "This repair requires a game running at Idle or Below normal priority.");
+    }
+
+    internal RepairPlan? Suggest(RepairKind kind, GameProcess? target)
+    {
+        if (kind == RepairKind.BalancedPlan) target = null;
+        if (kind == RepairKind.NormalPriority && target is null) return null;
         var plan = new RepairPlan(kind, target, backend.Read(kind, target),
             kind == RepairKind.BalancedPlan ? Balanced : Normal);
-        if (!Valid(plan))
-            throw new InvalidOperationException(kind == RepairKind.BalancedPlan
-                ? "This repair requires the Windows Power saver plan to be active."
-                : "This repair requires a game running at Idle or Below normal priority.");
-        return plan;
+        return Valid(plan) ? plan : null;
     }
 
     public RepairEntry Apply(RepairPlan plan, bool consent)

@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>Necromancer</AssemblyName>
-    <Version>1.0.0-rc.4</Version>
+    <Version>1.0.0-rc.5</Version>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="$(PresentMonBinary)" LogicalName="Necromancer.PresentMon"

@@ -6,7 +6,10 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 
 internal sealed record CaptureRequest(CaptureMode Mode, GameProcess? Game, int Seconds, string Scenario, string PowerLine);
-internal sealed record SessionResult(string Directory, BenchmarkRun Benchmark, string Text, bool Partial);
+internal sealed record SessionResult(string Directory, BenchmarkRun Benchmark, string Text, CaptureReport Report)
+{
+    public bool Partial => Report.Partial;
+}
 internal sealed record SessionProgress(HardwareSample? Hardware, int Samples, double Seconds);
 internal sealed record GpuSummary(GpuInfo Info, int MemorySamples, double? PeakDedicatedMiB, int EngineSamples,
     double? PeakEngine, int TemperatureSamples, double? PeakTemperatureC);
@@ -16,12 +19,12 @@ internal sealed record CaptureReport(string Version, Guid RunId, DateTimeOffset 
     double? PagesPeak, int HighRamWithReads, double? RamAtLeast90Seconds, double? RamAtLeast95Seconds,
     double? LongestSampleInterval, string? InventoryNote, GpuSummary[] Gpus, string? TopPrivateMemory,
     string FrameStatus, int ObservedChains, int RejectedFrameRows, int UndisplayedRows, FrameStats? FrameStats,
-    IReadOnlyList<Finding> Findings);
+    IReadOnlyList<Finding> Findings, FrameIssue FrameIssue, string? FrameDetail);
 
 [SupportedOSPlatform("windows")]
 internal static class Session
 {
-    public const string Version = "1.0.0-rc.4";
+    public const string Version = "1.0.0-rc.5";
     public static readonly JsonSerializerOptions Json = new()
     {
         WriteIndented = true,
@@ -125,12 +128,13 @@ internal static class Session
             samples.Max(s => (double?)s.CollectorMiB), samples.Max(s => s.Counters.Pages),
             samples.Count(s => s.Ram >= 90 && s.Counters.Reads > 0), ThresholdDuration(90), ThresholdDuration(95),
             samples.Max(s => (double?)s.Interval), gpuError, gpus, topMemory, reportFrame.Status, reportFrame.Chains,
-            reportFrame.Rejected, reportFrame.Undisplayed, frameStats, Diagnostics.Analyze(samples, links, frameStats));
+            reportFrame.Rejected, reportFrame.Undisplayed, frameStats, Diagnostics.Analyze(samples, links, frameStats),
+            reportFrame.Issue, reportFrame.Detail);
         string text = Render(report);
         File.WriteAllText(Path.Combine(directory, "report.json"), JsonSerializer.Serialize(report, Json));
         File.WriteAllText(Path.Combine(directory, "report.txt"), text);
         return new(directory, new(request.Game?.Name ?? "", request.Scenario, request.Seconds, endPowerLine,
-            request.Mode, frameStats, !partial, runId), text, partial);
+            request.Mode, frameStats, !partial, runId), text, report);
 
         double? ThresholdDuration(double threshold)
         {
@@ -147,7 +151,7 @@ internal static class Session
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
             InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
         {
-            return Frames.Empty("PresentMon could not complete its capture. " + ex.Message);
+            return new([], 0, 0, 0, "PresentMon could not complete its capture. " + ex.Message, FrameIssue.PresentMonFailed);
         }
     }
 
@@ -185,8 +189,9 @@ internal static class Session
             text.AppendLine($"{g.Info.Name} {g.Info.Id} | Engine {Shown(g.PeakEngine, "%")} peak ({g.EngineSamples} samples)")
                 .AppendLine($"  Dedicated {Shown(g.PeakDedicatedMiB, " MiB")} peak ({g.MemorySamples} samples) / {Shown(g.Info.DedicatedCapacityMiB, " MiB")} capacity")
                 .AppendLine($"  WDDM peak {Shown(g.PeakTemperatureC, " C")} ({g.TemperatureSamples} samples) | Warning {Shown(g.Info.ThermalWarningC, " C")}");
-        text.AppendLine().AppendLine("Frame pacing").AppendLine(r.FrameStatus)
-            .AppendLine($"Observed chains: {r.ObservedChains} | Rejected rows: {r.RejectedFrameRows} | Undisplayed PID rows: {r.UndisplayedRows}");
+        text.AppendLine().AppendLine("Frame pacing").AppendLine(r.FrameStatus);
+        if (r.FrameDetail is not null) text.AppendLine(r.FrameDetail);
+        text.AppendLine($"Observed chains: {r.ObservedChains} | Rejected rows: {r.RejectedFrameRows} | Undisplayed PID rows: {r.UndisplayedRows}");
         if (r.FrameStats is { } s)
             text.AppendLine($"Displayed FPS {s.DisplayFps:F1} | 1% low {s.OnePercentLow:F1} | P95 {s.P95Ms:F2} ms | P99 {s.P99Ms:F2} ms")
                 .AppendLine($"Timestamp span {s.SpanSeconds:F1} s ({s.Coverage:P0} of planned duration).");

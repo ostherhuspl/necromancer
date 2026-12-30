@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using System.Security.Principal;
 using System.Text.Json;
 
 internal static class Program
@@ -19,6 +20,7 @@ internal static class Program
                     if (!form.CheckPickerStartup()) throw new InvalidOperationException("The startup controls did not pass.");
                     if (!form.HasLicenseNotices()) throw new InvalidOperationException("The build is missing its license notices.");
                     if (!await PresentMon.ProbeAsync()) throw new InvalidOperationException("Bundled PresentMon help did not pass.");
+                    if (!await form.CheckCaptureWorkflowAsync()) throw new InvalidOperationException("The capture did not automatically show its results.");
                 }
                 catch (Exception ex)
                 {
@@ -27,6 +29,10 @@ internal static class Program
                 }
                 finally { form.Close(); }
             };
+        }
+        else if (args is ["--retry-frame-test", var savedRequest])
+        {
+            form.Shown += async (_, _) => await form.ResumeFrameTestAsync(savedRequest);
         }
         Application.Run(form);
     }
@@ -67,6 +73,14 @@ internal sealed class MonitorForm : Form
         BackColor = Surface, ForeColor = Ink, BorderStyle = BorderStyle.None };
     private readonly Panel graph = new() { Dock = DockStyle.Fill, BackColor = Surface, AccessibleName = "CPU and RAM history" };
     private readonly TextBox report = Readout("Capture observations and their evidence will appear here.");
+    private readonly TextBox resultSummary = Readout("Run a capture to see findings and available fixes here.");
+    private readonly Button applyFixes = ActionButton("&Review and apply fixes", primary: true);
+    private readonly Button retryFrames = ActionButton("Repeat test");
+    private readonly Button taskManager = ActionButton("Open Task Manager");
+    private readonly TabControl tabs = new() { Dock = DockStyle.Fill, AccessibleName = "Workspace" };
+    private TabPage resultsTab = null!;
+    private RepairReview repairReview = new([], []);
+    private string repairOutcome = "";
     private readonly TextBox benchmark = Readout("Capture a matched pair to compare display FPS, 1% lows, and P99 frame time.");
     private readonly TextBox repairStatus = Readout("Repairs are optional. Review each change and its rollback before giving consent.");
     private readonly Label baselineLabel = LabelText("Baseline: none selected", 11);
@@ -114,9 +128,9 @@ internal sealed class MonitorForm : Form
         heading.Controls.Add(title);
         heading.Controls.Add(LabelText($"Windows performance diagnostics  |  {Session.Version}", 11));
         root.Controls.Add(heading);
-        var tabs = new TabControl { Dock = DockStyle.Fill, AccessibleName = "Workspace" };
         tabs.TabPages.Add(Tab("Capture", CapturePage()));
-        tabs.TabPages.Add(Tab("Report", report));
+        resultsTab = Tab("Results", ResultsPage());
+        tabs.TabPages.Add(resultsTab);
         tabs.TabPages.Add(Tab("Benchmark", BenchmarkPage()));
         tabs.TabPages.Add(Tab("Repairs", RepairPage()));
         tabs.TabPages.Add(Tab("Privacy", PrivacyPageWithAnalyzer()));
@@ -135,6 +149,14 @@ internal sealed class MonitorForm : Form
         refresh.Click += (_, _) => RefreshGames();
         openReport.Click += (_, _) => { if (last is not null) ShellOpen(last.Directory, status); };
         saveLocation.Click += (_, _) => ChooseCaptureLocation();
+        applyFixes.Click += (_, _) => ApplyRecommendedFixes();
+        retryFrames.Click += async (_, _) => await RepeatTestAsync();
+        taskManager.Click += (_, _) =>
+        {
+            try { Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "Taskmgr.exe"))
+                { UseShellExecute = true })?.Dispose(); }
+            catch (Exception ex) when (Results.ExpectedRepairError(ex)) { resultSummary.AppendText(Environment.NewLine + ex.Message); }
+        };
         FormClosing += (_, e) =>
         {
             if (active is null) return;
@@ -154,6 +176,20 @@ internal sealed class MonitorForm : Form
         if (pickSeconds != 5 || start.Enabled || games.Enabled) return false;
         pickWindow.PerformClick();
         return pickSeconds == 0 && !start.Enabled && games.Enabled;
+    }
+
+    internal async Task<bool> CheckCaptureWorkflowAsync()
+    {
+        var folder = Directory.CreateTempSubdirectory("necromancer-ui-test-");
+        try
+        {
+            captureRoot = folder.FullName;
+            await StartAsync(new CaptureRequest(CaptureMode.Hardware, null, 2, "Windows smoke test", PowerLine()));
+            return last?.Report.SampleCount >= 2 && tabs.SelectedTab == resultsTab &&
+                report.Text.Contains("Evidence", StringComparison.Ordinal) &&
+                Directory.GetFiles(folder.FullName, "report.json", SearchOption.AllDirectories).Length == 1;
+        }
+        finally { folder.Delete(recursive: true); }
     }
 
     private Control CapturePage()
@@ -176,6 +212,109 @@ internal sealed class MonitorForm : Form
         layout.Controls.Add(status);
         return layout;
     }
+
+    private Control ResultsPage()
+    {
+        var layout = Grid(3);
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 166));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.Controls.Add(Flow(applyFixes, retryFrames, taskManager));
+        layout.Controls.Add(resultSummary);
+        layout.Controls.Add(report);
+        return layout;
+    }
+
+    private void ShowResults(SessionResult result)
+    {
+        last = result;
+        repairOutcome = "";
+        repairReview = Results.Review(result.Report, repairs);
+        report.Text = result.Text.ReplaceLineEndings();
+        RefreshResultSummary();
+        tabs.SelectedTab = resultsTab;
+    }
+
+    private void RefreshResultSummary()
+    {
+        if (last is null) return;
+        resultSummary.Text = (Results.Summary(last.Report, repairReview) +
+            (repairOutcome.Length == 0 ? "" : Environment.NewLine + Environment.NewLine + repairOutcome)).ReplaceLineEndings();
+        retryFrames.Text = last.Report.FrameIssue == FrameIssue.TraceAccessDenied ? "Retry with Windows permission" : "Repeat test";
+        SetBusy(active is not null);
+    }
+
+    private void ApplyRecommendedFixes()
+    {
+        if (last is null || active is not null) return;
+        repairReview = Results.Review(last.Report, repairs);
+        if (repairReview.Changes.Length == 0) { RefreshResultSummary(); return; }
+        string preview = string.Join(Environment.NewLine, repairReview.Changes.Select(plan =>
+            $"{Results.Name(plan.Kind)}: {Setting(plan, plan.Original)} → {Setting(plan, plan.Proposed)}"));
+        const string consequences = "Balanced can increase power use and heat. Game priority changes affect only the recorded process. Restore controls are available in Repairs.";
+        if (!ConfirmChange(preview + Environment.NewLine + Environment.NewLine + consequences, "Apply available fixes")) return;
+        var outcomes = Results.Apply(repairReview, repairs, consent: true);
+        repairOutcome = string.Join(Environment.NewLine, outcomes.Select(outcome => outcome.Confirmed is null
+            ? $"{Results.Name(outcome.Kind)} could not be confirmed. {outcome.Error}"
+            : $"{Results.Name(outcome.Kind)} applied and verified. Use Repairs to restore it."));
+        repairStatus.Text = repairOutcome.ReplaceLineEndings();
+        repairReview = Results.Review(last.Report, repairs);
+        RefreshResultSummary();
+    }
+
+    private async Task RepeatTestAsync()
+    {
+        if (last is null || active is not null) return;
+        var request = last.Report.Request;
+        if (last.Report.FrameIssue != FrameIssue.TraceAccessDenied)
+        {
+            await StartAsync(request, last.Benchmark);
+            return;
+        }
+
+        using var identity = WindowsIdentity.GetCurrent();
+        if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+        {
+            resultSummary.AppendText(Environment.NewLine + "Windows denied the trace even with admin privileges. Check your Windows policy before trying again.");
+            return;
+        }
+
+        if (!ConfirmChange("Windows blocked the frame trace. Open a separate Necromancer window with administrator approval for a repeat test? Windows will ask for approval. The test will save in the default local capture folder.", "Retry the frame test"))
+            return;
+        try
+        {
+            using var runningGame = request.Game?.OpenMatchingProcess();
+            var info = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = true, Verb = "runas" };
+            info.ArgumentList.Add("--retry-frame-test");
+            info.ArgumentList.Add(JsonSerializer.Serialize(request, Session.Json));
+            using var retry = Process.Start(info);
+            resultSummary.AppendText(Environment.NewLine + "Review the repeat test in the new Necromancer window.");
+        }
+        catch (Exception ex) when (Results.ExpectedRepairError(ex))
+        {
+            resultSummary.AppendText(Environment.NewLine + "The repeat test did not start. " + ex.Message);
+        }
+    }
+
+    internal async Task ResumeFrameTestAsync(string savedRequest)
+    {
+        try
+        {
+            var request = JsonSerializer.Deserialize<CaptureRequest>(savedRequest, Session.Json);
+            if (request is not { Mode: CaptureMode.Combined or CaptureMode.FramesOnly, Game: not null,
+                Seconds: >= 15 and <= 300, Scenario.Length: <= 100 })
+                throw new InvalidDataException("The repeat test settings are invalid.");
+            using var target = request.Game.OpenMatchingProcess();
+            await StartAsync(request);
+        }
+        catch (Exception ex) when (Results.ExpectedRepairError(ex))
+        {
+            status.Text = "The repeat test could not start. " + ex.Message;
+        }
+    }
+
+    private bool ConfirmChange(string message, string title) => MessageBox.Show(this, message, title,
+        MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
 
     private Control BenchmarkPage()
     {
@@ -230,16 +369,17 @@ internal sealed class MonitorForm : Form
 
             Frame captures launch the bundled PresentMon console and use Windows ETW. The standalone
             build extracts a temporary copy when needed and normally removes it when capture ends. The app
-            does not request elevation or change ETW permissions. A separate browser action opens the existing web analyzer.
+            can offer to start a separate administrator-approved test after Windows denies a trace.
+            The app does not change Windows tracing permissions. A separate browser action opens the web analyzer.
 
             Use View third-party licenses to read the bundled license notices.
             """);
     }
 
-    private async Task StartAsync()
+    private async Task StartAsync(CaptureRequest? repeat = null, BenchmarkRun? compareWith = null)
     {
-        var mode = (CaptureMode)modes.SelectedIndex;
-        var game = SelectedWindow?.Process;
+        var mode = repeat?.Mode ?? (CaptureMode)modes.SelectedIndex;
+        var game = repeat?.Game ?? SelectedWindow?.Process;
         if (mode != CaptureMode.Hardware && game is null)
         {
             status.Text = "Choose the game window before starting a frame capture.";
@@ -249,6 +389,19 @@ internal sealed class MonitorForm : Form
         string? destination = null;
         try
         {
+            if (mode != CaptureMode.Hardware)
+            {
+                using var process = game!.OpenMatchingProcess();
+            }
+            if (repeat is not null)
+            {
+                modes.SelectedIndex = (int)repeat.Mode;
+                seconds.Value = Math.Clamp(repeat.Seconds, seconds.Minimum, seconds.Maximum);
+                scenario.Text = repeat.Scenario;
+                if (game is not null && SelectedWindow?.Process != game)
+                    RefreshGames(new GameWindow(game, game.Name));
+            }
+            tabs.SelectedIndex = 0;
             string suffix = Guid.NewGuid().ToString("N")[..12];
             destination = Directory.CreateDirectory(Path.Combine(captureRoot,
                 $"Necromancer-{DateTime.Now:yyyyMMdd-HHmmss}-{suffix}")).FullName;
@@ -258,16 +411,27 @@ internal sealed class MonitorForm : Form
             report.Text = "Capturing...";
             metric.Text = mode == CaptureMode.FramesOnly ? "Hardware collector is off" : "Waiting for the first hardware sample";
             var request = new CaptureRequest(mode, mode == CaptureMode.Hardware ? null : game,
-                (int)seconds.Value, scenario.Text.Trim(), PowerLine());
+                repeat?.Seconds ?? (int)seconds.Value, scenario.Text.Trim(), PowerLine());
             active = new CancellationTokenSource();
             var token = active.Token;
             var progress = new Progress<SessionProgress>(UpdateCapture);
             SetBusy(true);
             status.Text = $"Recording locally for {request.Seconds} seconds...";
-            last = await Task.Run(() => Session.RunAsync(destination, request, progress, PowerLine, token));
-            report.Text = last.Text.ReplaceLineEndings();
-            File.WriteAllText(Path.Combine(destination, "benchmark-run.json"), JsonSerializer.Serialize(last.Benchmark, Session.Json));
-            status.Text = last.Partial ? "Partial capture saved." : "Capture saved. Open Report to review the evidence.";
+            var result = await Task.Run(() => Session.RunAsync(destination, request, progress, PowerLine, token));
+            File.WriteAllText(Path.Combine(destination, "benchmark-run.json"), JsonSerializer.Serialize(result.Benchmark, Session.Json));
+            ShowResults(result);
+            if (compareWith?.Stats is not null && result.Benchmark.Stats is not null)
+            {
+                string label = string.IsNullOrWhiteSpace(compareWith.Scenario) ? "Repeated test" : compareWith.Scenario;
+                baseline = compareWith with { Scenario = label };
+                followup = result.Benchmark with { Scenario = label };
+                baselineLabel.Text = $"Baseline: {baseline.Process} | {baseline.Seconds} s";
+                followupLabel.Text = $"Follow-up: {followup.Process} | {followup.Seconds} s";
+                benchmark.Text = RenderComparison();
+                if (Diagnostics.Compare(baseline, followup).Comparable)
+                    resultSummary.AppendText(Environment.NewLine + "The before and after comparison is ready in Benchmark.");
+            }
+            status.Text = result.Partial ? "Partial capture saved." : "Capture saved. See Results for the findings.";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
             InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
@@ -332,6 +496,10 @@ internal sealed class MonitorForm : Form
         pickWindow.Text = picking ? "&Cancel selection" : "&Pick active window";
         stop.Enabled = busy;
         openReport.Enabled = !busy && last is not null;
+        applyFixes.Enabled = !busy && !picking && repairReview.Changes.Length > 0;
+        retryFrames.Enabled = !busy && !picking && last is not null;
+        taskManager.Visible = last?.Report.HighRamWithReads >= 3;
+        taskManager.Enabled = !busy;
         foreach (var button in new[] { power, priority, undoPower, undoPriority, keepPower, keepPriority })
             button.Enabled = !busy && !picking;
         targetHelp.Text = picking ? $"Switch to the game and leave it active for {pickSeconds} s, then return here." :

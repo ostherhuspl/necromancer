@@ -1,6 +1,6 @@
 # Necromancer hardware acceptance
 
-Download **Necromancer-1.0.0-rc.4-Windows-x64.exe** from the successful Windows workflow for the candidate commit. The workflow log records the source revision and SHA-256. Open the downloaded file directly. It includes .NET and PresentMon and uses no installer or test certificate. Windows security policy can warn or block unsigned downloads.
+Download **Necromancer-1.0.0-rc.5-Windows-x64.exe** from the successful Windows workflow for the candidate commit. The workflow log records the source revision and SHA-256. Open the downloaded file directly. It includes .NET and PresentMon and uses no installer or test certificate. Windows security policy can warn or block unsigned downloads.
 
 On the first screen, press **Enter** or click **Start capture** to check live hardware readings. The default destination is `%LOCALAPPDATA%\Necromancer\Captures`. Use **Save location** to choose a different folder and **Open capture folder** to review the last capture.
 Use a Windows 11 24H2 or newer x64 machine. On a hybrid laptop, test the iGPU and dGPU under idle, load and switchable graphics. Test at least one additional supported driver or vendor configuration if available.

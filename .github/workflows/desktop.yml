@@ -25,8 +25,8 @@ jobs:
         run: |
           $isolated = Join-Path $env:RUNNER_TEMP "necromancer-standalone-${{ github.run_id }}"
           New-Item -ItemType Directory -Path $isolated | Out-Null
-          $exe = Join-Path $isolated 'Necromancer-1.0.0-rc.4-Windows-x64.exe'
-          Copy-Item '.\artifacts\portable\Necromancer-1.0.0-rc.4-Windows-x64.exe' $exe
+          $exe = Join-Path $isolated 'Necromancer-1.0.0-rc.5-Windows-x64.exe'
+          Copy-Item '.\artifacts\portable\Necromancer-1.0.0-rc.5-Windows-x64.exe' $exe
           $info = [System.Diagnostics.ProcessStartInfo]::new($exe, '--smoke-test')
           $info.WorkingDirectory = $env:RUNNER_TEMP
           $info.UseShellExecute = $false
@@ -37,13 +37,13 @@ jobs:
             if (-not $p.WaitForExit(45000)) { $p.Kill(); throw 'Desktop smoke test timed out' }
             if ($p.ExitCode -ne 0) { throw "Desktop smoke test failed ($($p.ExitCode)). $($errors.GetAwaiter().GetResult())" }
           } finally { $p.Dispose() }
-          Write-Host 'Standalone startup, Enter action, game picker, license resources, and embedded PresentMon probe passed.'
+          Write-Host 'Standalone startup, Enter action, game picker, in-app capture results, license resources, and embedded PresentMon probe passed.'
       - name: Install and verify the separate MSIX in Windows CI
         shell: powershell
-        run: .\packaging\Test-AcceptancePackage.ps1 -Version '1.0.0-rc.4'
+        run: .\packaging\Test-AcceptancePackage.ps1 -Version '1.0.0-rc.5'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: artifacts/portable/Necromancer-1.0.0-rc.4-Windows-x64.exe
+          path: artifacts/portable/Necromancer-1.0.0-rc.5-Windows-x64.exe
           archive: false
           if-no-files-found: error
           retention-days: 30

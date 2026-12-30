@@ -1,15 +1,16 @@
 # Necromancer
 
-Necromancer is a local Windows gaming performance diagnostic tool. The current desktop build is **1.0.0-rc.4** for hardware acceptance. The commercial target is a one-time **USD 7.99** Microsoft Store purchase, with no subscriptions, ads or account requirement.
+Necromancer is a local Windows gaming performance diagnostic tool. The current desktop build is **1.0.0-rc.5** for hardware acceptance. The commercial target is a one-time **USD 7.99** Microsoft Store purchase, with no subscriptions, ads or account requirement.
 
 ## Windows desktop
 
-Open the successful **Windows release candidate** run in [GitHub Actions](https://github.com/ostherhuspl/necromancer/actions/workflows/desktop.yml) for the candidate commit. Download **Necromancer-1.0.0-rc.4-Windows-x64.exe** and open it directly on Windows 11 24H2 or newer on x64. It includes the desktop runtime, PresentMon, and their license notices. Windows security policy can warn or block unsigned downloads.
+Open the successful **Windows release candidate** run in [GitHub Actions](https://github.com/ostherhuspl/necromancer/actions/workflows/desktop.yml) for the candidate commit. Download **Necromancer-1.0.0-rc.5-Windows-x64.exe** and open it directly on Windows 11 24H2 or newer on x64. It includes the desktop runtime, PresentMon, and their license notices. Windows security policy can warn or block unsigned downloads.
 
 1. Press **Enter** or click **Start capture** for a hardware capture. For game frames, select **Frames and hardware** or **Frames only**, then choose the game by its window title. If the title is difficult to find, choose **Pick active window**, switch to the running game and leave it active for five seconds. Return to Necromancer, check the selected title and start the capture. Use **Show background processes** to select a process by name and ID when needed.
 2. Captures are saved automatically in `%LOCALAPPDATA%\Necromancer\Captures` by default. Use **Save location** to change the destination and **Open capture folder** to review the last capture. The folder contains the hardware and per-adapter tables when enabled, the displayed-frame table when valid frames are available, and text and JSON reports.
-3. Read the report for the evidence and its limits. For benchmark comparisons, capture the same game, route and settings under the same AC or battery state and duration. Save two runs under the same workload label. Use **Benchmark** to choose the latest capture or reload an earlier `benchmark-run.json`.
-4. The **Repairs** tab previews two limited changes. It can switch the built-in Power saver plan to Balanced or restore a selected process from Idle or Below normal priority to Normal. It asks for consent, saves the previous value, reads back the new value and offers restoration. The process repair applies to that running instance only. Run a matched benchmark before and after the change to see its effect.
+3. Results opens automatically with the findings and a detailed report. If Windows denies a frame trace, Results offers a separate repeat test with your approval through Windows UAC. The app does not change ETW permissions or group membership.
+4. Choose **Review and apply fixes** for the Windows changes currently available. It previews the observed setting and requested change, and applies the eligible batch only after you confirm. It can switch built-in Power saver to Balanced or restore a selected game from Idle or Below normal to Normal. Each change is verified and has its own recovery record. Use **Repairs** to restore the previous settings. Memory pressure gets in-app guidance and a Task Manager shortcut so you can choose which apps to close.
+5. Use **Repeat test** and play the same route with the same game settings. When both runs have usable matching frame data, see the before-and-after comparison in **Benchmark**. You can also load an earlier `benchmark-run.json` there.
 
 ### How to read the measurements
 
