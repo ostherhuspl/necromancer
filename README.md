@@ -1,0 +1,17 @@
+# NECROMANCER
+Local-first gaming telemetry diagnostics. Version 0.1.0 MVP.
+
+## Run
+Open `index.html` in a modern browser, or serve this directory using `python -m http.server 8000`. For GitHub Pages, publish the repository root from Settings > Pages. No dependencies or network requests. Start with the synthetic demo.
+
+## Workflow
+Export sensor logs from HWiNFO or frame logs from PresentMon as CSV. Import one file, verify detected columns, choose FPS or milliseconds and select per-frame mode only for actual individual frame rows. Filter to the game process if present. Review findings and export JSON or print to PDF. Separate captures are not synchronized or merged in this version. Same-row associations require metrics in the same CSV. The timeline is sample-index based, not time based. Thresholds are generic screening heuristics, not hardware-specific limits. 1% low is 1000 divided by the mean of the slowest ceil(1% of frames) frame times. Periodic FPS samples cannot establish true per-frame 1% lows. Input supports comma, semicolon and tab delimiters and decimal commas in quoted or semicolon-separated fields. UTF-8 recommended. No settings are changed. Large captures can be slow; 100 MB input limit.
+
+## Tests
+`node test.js` (Node.js required only for tests). Browser integration and real-world exporter compatibility still require validation. Synthetic demo is not real telemetry.
+
+## Roadmap
+Timestamp alignment across sources, baseline comparison, hardware-specific thresholds, Windows event log importer, browser integration tests, localization, and larger-capture streaming.
+
+## Privacy
+No telemetry is transmitted by the application. Exported reports can contain source filenames and process names. Review before sharing.
