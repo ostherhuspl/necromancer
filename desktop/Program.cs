@@ -15,8 +15,10 @@ internal static class Program
             {
                 try
                 {
-                    if (!form.CheckPickerStartup() || !form.HasLicenseNotices() || !await PresentMon.ProbeAsync())
-                        Environment.ExitCode = 1;
+                    await Task.Yield();
+                    if (!form.CheckPickerStartup()) throw new InvalidOperationException("The startup controls did not pass.");
+                    if (!form.HasLicenseNotices()) throw new InvalidOperationException("The build is missing its license notices.");
+                    if (!await PresentMon.ProbeAsync()) throw new InvalidOperationException("Bundled PresentMon help did not pass.");
                 }
                 catch (Exception ex)
                 {

@@ -27,10 +27,16 @@ jobs:
           New-Item -ItemType Directory -Path $isolated | Out-Null
           $exe = Join-Path $isolated 'Necromancer-1.0.0-rc.4-Windows-x64.exe'
           Copy-Item '.\artifacts\portable\Necromancer-1.0.0-rc.4-Windows-x64.exe' $exe
-          $errorLog = Join-Path $env:RUNNER_TEMP 'necromancer-smoke-errors.txt'
-          $p = Start-Process -FilePath $exe -WorkingDirectory $env:RUNNER_TEMP -ArgumentList '--smoke-test' -PassThru -RedirectStandardError $errorLog
-          if (-not $p.WaitForExit(45000)) { $p.Kill(); throw 'Desktop smoke test timed out' }
-          if ($p.ExitCode -ne 0) { Get-Content $errorLog; throw "Desktop or bundled PresentMon smoke test failed: $($p.ExitCode)" }
+          $info = [System.Diagnostics.ProcessStartInfo]::new($exe, '--smoke-test')
+          $info.WorkingDirectory = $env:RUNNER_TEMP
+          $info.UseShellExecute = $false
+          $info.RedirectStandardError = $true
+          $p = [System.Diagnostics.Process]::Start($info)
+          try {
+            $errors = $p.StandardError.ReadToEndAsync()
+            if (-not $p.WaitForExit(45000)) { $p.Kill(); throw 'Desktop smoke test timed out' }
+            if ($p.ExitCode -ne 0) { throw "Desktop smoke test failed ($($p.ExitCode)). $($errors.GetAwaiter().GetResult())" }
+          } finally { $p.Dispose() }
           Write-Host 'Standalone startup, Enter action, game picker, license resources, and embedded PresentMon probe passed.'
       - name: Install and verify the separate MSIX in Windows CI
         shell: powershell
