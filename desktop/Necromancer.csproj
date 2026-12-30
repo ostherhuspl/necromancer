@@ -7,6 +7,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>Necromancer</AssemblyName>
-    <Version>1.0.0-rc.2</Version>
+    <Version>1.0.0-rc.3</Version>
   </PropertyGroup>
 </Project>

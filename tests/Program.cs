@@ -13,6 +13,8 @@ var tests = new (string Name, Action Run)[]
     ("PDH missing adapters remain missing", MissingAdapters),
     ("DXGI and WDDM structures match the Windows x64 ABI", GpuAbi),
     ("WDDM sentinel temperatures are unavailable", Temperature),
+    ("Game picker prioritizes named windows and hides background processes by default", PickerWindows),
+    ("Game picker keeps only an explicitly selected running instance", PickerIdentity),
     ("PresentMon v2 accepts only selected PID and valid display rows", FrameParsing),
     ("PresentMon rejects ambiguous swap chains and unsupported schemas", AmbiguousChains),
     ("Frame metrics use displayed intervals", FrameMetrics),
@@ -61,6 +63,28 @@ static void GpuAbi() => Check(WindowsGpu.ValidAbi());
 static void Temperature() => Check(WindowsGpu.DecodeTemperature(637) == 63.7 &&
     WindowsGpu.DecodeTemperature(0) is null && WindowsGpu.DecodeTemperature(null) is null &&
     WindowsGpu.DecodeTemperature(uint.MaxValue) is null);
+
+static void PickerWindows()
+{
+    var audio = new GameWindow(new GameProcess(5100, "AudioHelper", 100), "");
+    var first = new GameWindow(new GameProcess(8100, "Game-Win64-Shipping", 200), "A Game");
+    var second = new GameWindow(new GameProcess(3900, "Browser", 300), "Browser");
+    Check(GameTargets.List([audio, second, first], includeBackground: false).SequenceEqual([first, second]));
+    Check(GameTargets.List([audio, second, first], includeBackground: true).SequenceEqual([first, second, audio]));
+    Check(first.ToString() == "A Game (Game-Win64-Shipping)");
+    Check(audio.ToString() == "AudioHelper (PID 5100)");
+}
+
+static void PickerIdentity()
+{
+    var prior = new GameProcess(8100, "Game", 200);
+    var reopened = prior with { StartUtcTicks = 300 };
+    var window = new GameWindow(reopened, "A Game");
+    Check(GameTargets.SelectionIndex([window], prior) == -1);
+    Check(GameTargets.SelectionIndex([window], null) == -1);
+    Check(GameTargets.SelectionIndex([window], reopened) == 0);
+    Check(GameTargets.SelectionIndex([], reopened) == -1);
+}
 
 static void FrameParsing()
 {
@@ -218,6 +242,10 @@ static void WindowsProbes()
         sample.Commit is >= 0 && sample.CollectorMiB > 0);
     Check(sample.Gpus.All(gpu => gpu.TemperatureC is null or > 0));
     Console.WriteLine($"PASS Windows CPU, memory, commit and DXGI probe. {sample.Gpus.Length} hardware adapter(s) exposed.");
+
+    var runningTargets = GameTargets.Discover(includeBackground: true);
+    Check(runningTargets.All(choice => choice.Process.Pid != Environment.ProcessId && choice.Process.StartUtcTicks > 0));
+    Console.WriteLine($"PASS Windows process enumeration for the game picker ({runningTargets.Length} eligible processes).");
 
     IRepairBackend backend = new WindowsRepairBackend();
     Check(Guid.TryParse(backend.Read(RepairKind.BalancedPlan, null), out _));

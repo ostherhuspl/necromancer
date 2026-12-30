@@ -8,7 +8,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
-$version = '1.0.0-rc.2'
+$version = '1.0.0-rc.3'
 $runtimeVersion = '10.0.16'
 $presentMonName = 'PresentMon-2.6.1-x64.exe'
 $presentMonSha = '809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a'

@@ -21,7 +21,7 @@ internal sealed record CaptureReport(string Version, Guid RunId, DateTimeOffset 
 [SupportedOSPlatform("windows")]
 internal static class Session
 {
-    public const string Version = "1.0.0-rc.2";
+    public const string Version = "1.0.0-rc.3";
     public static readonly JsonSerializerOptions Json = new()
     {
         WriteIndented = true,

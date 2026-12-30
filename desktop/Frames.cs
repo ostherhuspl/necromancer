@@ -66,7 +66,7 @@ internal static class Frames
         }
         var groups = results.GroupBy(frame => frame.Chain, StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(group => group.Count()).ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase).ToArray();
-        if (groups.Length == 0) return new([], 0, rejected, undisplayed, "No usable displayed frames for the selected process.");
+        if (groups.Length == 0) return new([], 0, rejected, undisplayed, "No usable displayed frames for the selected process. Check that the selected window belongs to the running game.");
         if (groups.Length > 1 && groups[1].Count() >= groups[0].Count() * .85)
             return new([], groups.Length, rejected, undisplayed,
                 "Two swap chains recorded similar frame counts. Use a scene with one dominant chain.");

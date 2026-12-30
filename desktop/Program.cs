@@ -11,7 +11,11 @@ internal static class Program
         using var form = new MonitorForm();
         if (args is ["--smoke-test"])
         {
-            form.Shown += (_, _) => form.BeginInvoke(new Action(form.Close));
+            form.Shown += (_, _) => form.BeginInvoke(new Action(() =>
+            {
+                if (!form.CheckPickerStartup()) Environment.ExitCode = 1;
+                form.Close();
+            }));
         }
         Application.Run(form);
     }
@@ -26,15 +30,23 @@ internal sealed class MonitorForm : Form
     private static readonly Color Blue = SystemInformation.HighContrast ? SystemColors.Highlight : Color.FromArgb(135, 206, 242);
     private static readonly Color Border = SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(83, 78, 105);
     private readonly ComboBox modes = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 235, AccessibleName = "Capture mode" };
-    private readonly ComboBox games = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 310, AccessibleName = "Game process" };
+    private readonly ComboBox games = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 370,
+        DropDownWidth = 540, AccessibleName = "Game window" };
+    private readonly CheckBox background = new() { Text = "Show background processes", AutoSize = true,
+        Margin = new Padding(6, 9, 10, 4) };
+    private readonly System.Windows.Forms.Timer targetTimer = new() { Interval = 1000 };
+    private readonly Button pickWindow = ActionButton("&Pick active window");
+    private readonly Label targetHelp = LabelText("", 10);
+    private int pickSeconds;
+    private GameWindow? SelectedWindow => games.SelectedItem as GameWindow;
     private readonly NumericUpDown seconds = new() { Minimum = 15, Maximum = 300, Value = 60, Width = 74, AccessibleName = "Capture seconds" };
-    private readonly TextBox scenario = new() { Width = 310, MaxLength = 100, PlaceholderText = "Game, scene, settings and route", AccessibleName = "Workload label" };
+    private readonly TextBox scenario = new() { Width = 310, MaxLength = 100, PlaceholderText = "Optional: scene, settings and route", AccessibleName = "Workload label" };
     private readonly Button start = ActionButton("&Start capture", primary: true);
     private readonly Button stop = ActionButton("S&top capture");
     private readonly Button openReport = ActionButton("&Open capture folder");
-    private readonly Button refresh = ActionButton("&Refresh processes");
-    private readonly Label metric = LabelText("CPU unavailable    RAM unavailable    Disk unavailable", 15);
-    private readonly Label status = LabelText("Choose a capture mode to begin.", 10);
+    private readonly Button refresh = ActionButton("&Refresh windows");
+    private readonly Label metric = LabelText("Start a capture to see live hardware readings.", 15);
+    private readonly Label status = LabelText("Captures are saved locally.", 10);
     private readonly Label detail = LabelText("CPU (purple)   RAM (blue)   Last 120 seconds", 10);
     private readonly ListView adapters = new() { Dock = DockStyle.Fill, View = View.Details,
         FullRowSelect = true, AccessibleName = "Per-adapter GPU telemetry", HeaderStyle = ColumnHeaderStyle.Nonclickable,
@@ -97,7 +109,12 @@ internal sealed class MonitorForm : Form
         root.Controls.Add(tabs);
         Controls.Add(root);
 
-        modes.SelectedIndexChanged += (_, _) => SetBusy(false);
+        modes.SelectedIndexChanged += (_, _) => SetBusy(active is not null);
+        games.SelectedIndexChanged += (_, _) => SetBusy(active is not null);
+        background.CheckedChanged += (_, _) => RefreshGames();
+        pickWindow.Click += (_, _) => ToggleWindowPick();
+        targetTimer.Tick += (_, _) => CountDownWindowPick();
+        FormClosed += (_, _) => targetTimer.Dispose();
         start.Click += async (_, _) => await StartAsync();
         stop.Click += (_, _) => { stop.Enabled = false; active?.Cancel(); status.Text = "Finishing the local capture..."; };
         refresh.Click += (_, _) => RefreshGames();
@@ -110,22 +127,32 @@ internal sealed class MonitorForm : Form
             active.Cancel();
         };
         RefreshGames();
-        SetBusy(false);
+    }
+
+    internal bool CheckPickerStartup()
+    {
+        if (!start.Enabled) return false;
+        modes.SelectedIndex = (int)CaptureMode.Combined;
+        if (start.Enabled || background.Checked || SelectedWindow is not null || !pickWindow.Enabled) return false;
+        pickWindow.PerformClick();
+        if (pickSeconds != 5 || start.Enabled || games.Enabled) return false;
+        pickWindow.PerformClick();
+        return pickSeconds == 0 && !start.Enabled && games.Enabled;
     }
 
     private Control CapturePage()
     {
-        var layout = Grid(7);
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var layout = Grid(9);
+        for (int row = 0; row < 5; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 51));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 49));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.Controls.Add(Flow(LabelText("Mode", 10), modes, LabelText("Seconds", 10), seconds,
-            LabelText("Workload", 10), scenario));
-        layout.Controls.Add(Flow(LabelText("Game", 10), games, refresh, start, stop, openReport));
+            LabelText("Benchmark label", 10), scenario));
+        layout.Controls.Add(Flow(LabelText("Game window", 10), games, pickWindow, refresh));
+        layout.Controls.Add(targetHelp);
+        layout.Controls.Add(Flow(start, stop, openReport, background));
         layout.Controls.Add(metric);
         layout.Controls.Add(graph);
         layout.Controls.Add(detail);
@@ -182,6 +209,8 @@ internal sealed class MonitorForm : Form
             The recovery folder is Necromancer\Recovery in your local application data. Windows can virtualize
             that location for a packaged installation.
 
+            Window titles are used only to help select a running process and are never saved in a capture.
+
             Frame captures launch the bundled PresentMon console and use Windows ETW. The app does not request
             elevation or change ETW permissions. A separate browser action opens the existing web analyzer.
 
@@ -192,10 +221,10 @@ internal sealed class MonitorForm : Form
     private async Task StartAsync()
     {
         var mode = (CaptureMode)modes.SelectedIndex;
-        var game = games.SelectedItem as GameProcess;
+        var game = SelectedWindow?.Process;
         if (mode != CaptureMode.Hardware && game is null)
         {
-            status.Text = "Select the running game to capture frames.";
+            status.Text = "Choose the game window before starting a frame capture.";
             return;
         }
 
@@ -280,35 +309,80 @@ internal sealed class MonitorForm : Form
 
     private void SetBusy(bool busy)
     {
-        modes.Enabled = scenario.Enabled = seconds.Enabled = start.Enabled = !busy;
-        games.Enabled = refresh.Enabled = !busy && (CaptureMode)modes.SelectedIndex != CaptureMode.Hardware;
+        bool picking = pickSeconds > 0;
+        bool needsGame = (CaptureMode)modes.SelectedIndex != CaptureMode.Hardware;
+        modes.Enabled = scenario.Enabled = seconds.Enabled = !busy && !picking;
+        start.Enabled = !busy && !picking && (!needsGame || SelectedWindow is not null);
+        games.Enabled = refresh.Enabled = background.Enabled = !busy && needsGame && !picking;
+        pickWindow.Enabled = !busy && needsGame;
+        pickWindow.Text = picking ? "&Cancel selection" : "&Pick active window";
         stop.Enabled = busy;
         openReport.Enabled = !busy && last is not null;
         foreach (var button in new[] { power, priority, undoPower, undoPriority, keepPower, keepPriority })
-            button.Enabled = !busy;
+            button.Enabled = !busy && !picking;
+        targetHelp.Text = picking ? $"Switch to the game and leave it active for {pickSeconds} s, then return here." :
+            !needsGame ? "Hardware-only capture measures the whole PC." :
+            SelectedWindow is { } choice ? $"Capture target: {choice.Process.Name}.exe (PID {choice.Process.Pid})" :
+            games.Items.Count == 1 ? "Open your game, then refresh windows or pick the active window." :
+            "Choose your game by window title, or pick the active window and switch to the game.";
     }
 
-    private void RefreshGames()
+    private void RefreshGames(GameWindow? picked = null)
     {
-        var list = new List<GameProcess>();
-        using var self = Process.GetCurrentProcess();
-        var prior = games.SelectedItem as GameProcess;
-        int sessionId = self.SessionId;
-        foreach (var p in Process.GetProcesses())
+        var prior = picked?.Process ?? SelectedWindow?.Process;
+        var found = GameTargets.Discover(background.Checked);
+        if (picked is not null)
         {
-            using (p)
-            {
-                try
-                {
-                    if (p.Id > 4 && p.Id != Environment.ProcessId && p.SessionId == sessionId)
-                        list.Add(new(p.Id, p.ProcessName, p.StartTime.ToUniversalTime().Ticks));
-                }
-                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
-            }
+            // Prefer the actual foreground caption, including when a process has several windows.
+            found = found.Where(choice => choice.Process != picked.Process).Prepend(picked).ToArray();
         }
-        games.Items.Clear();
-        games.Items.AddRange(list.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ThenBy(p => p.Pid).Cast<object>().ToArray());
-        if (prior is not null) games.SelectedItem = list.Find(p => p == prior);
+        var choices = GameTargets.List(found, background.Checked);
+        games.BeginUpdate();
+        try
+        {
+            games.Items.Clear();
+            games.Items.Add("Choose a game window");
+            games.Items.AddRange(choices.Cast<object>().ToArray());
+            games.SelectedIndex = GameTargets.SelectionIndex(choices, prior) + 1;
+        }
+        finally { games.EndUpdate(); }
+        SetBusy(active is not null);
+    }
+
+    private void ToggleWindowPick()
+    {
+        if (pickSeconds > 0)
+        {
+            targetTimer.Stop();
+            pickSeconds = 0;
+            SetBusy(false);
+            return;
+        }
+
+        // Clear any previous selection so a failed pick cannot silently reuse the old target.
+        games.SelectedIndex = 0;
+        pickSeconds = 5;
+        SetBusy(false);
+        targetTimer.Start();
+    }
+
+    private void CountDownWindowPick()
+    {
+        if (--pickSeconds > 0)
+        {
+            SetBusy(false);
+            return;
+        }
+
+        targetTimer.Stop();
+        var picked = GameTargets.Foreground();
+        if (picked is not null)
+        {
+            RefreshGames(picked);
+            return;
+        }
+        SetBusy(false);
+        targetHelp.Text = "No game window was selected. Try again and leave the game active until the countdown ends.";
     }
 
     private void DrawGraph(Graphics graphics)
@@ -407,7 +481,7 @@ internal sealed class MonitorForm : Form
         {
             if (action == "apply")
             {
-                var plan = repairs.Preview(kind, games.SelectedItem as GameProcess);
+                var plan = repairs.Preview(kind, SelectedWindow?.Process);
                 var reason = kind == RepairKind.BalancedPlan
                     ? "This can increase power use and heat. Restore returns to Power saver."
                     : "This can change scheduling for the selected process until it exits. Restore returns to its recorded priority.";

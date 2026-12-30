@@ -22,7 +22,7 @@ jobs:
         run: .\packaging\Build-Windows.ps1 -Revision '${{ github.sha }}'
       - name: Install and verify the signed MSIX on the Windows runner
         shell: powershell
-        run: .\packaging\Test-AcceptancePackage.ps1 -Version '1.0.0-rc.2'
+        run: .\packaging\Test-AcceptancePackage.ps1 -Version '1.0.0-rc.3'
       - name: Smoke-test the portable desktop executable
         shell: powershell
         run: |
@@ -31,7 +31,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Desktop smoke test failed: $($p.ExitCode)" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Necromancer-1.0.0-rc.2-win-x64
+          name: Necromancer-1.0.0-rc.3-win-x64
           path: artifacts/acceptance/
           if-no-files-found: error
           retention-days: 30
